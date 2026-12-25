@@ -1,0 +1,4 @@
+rotary984_8x256.f32: 8 respuestas al impulso de un parlante rotatorio («Rotary L 984») a 8 ángulos (N, NE, E, SE, S, SO, O, NO),
+estéreo, recortadas a 256 muestras (44,1 kHz) y normalizadas por tools/preparar_ir_rotary.py.
+Origen: IR-Library de Conner (itsmusician), https://github.com/itsmusician/IR-Library — Speakers/Rotary/Rotary L 984 — licencia MIT
+(ver LICENSE_IR-Library_MIT.txt). Hay que mantener ese aviso y dar el crédito.
