@@ -1379,6 +1379,16 @@ impl ClapPlugin for Nordicoe {
 
 nih_export_clap!(Nordicoe);
 
+#[cfg(feature = "vst3")]
+impl Vst3Plugin for Nordicoe {
+    const VST3_CLASS_ID: [u8; 16] = *b"NordicoeMatias01";
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
+        &[Vst3SubCategory::Instrument, Vst3SubCategory::Synth, Vst3SubCategory::Stereo];
+}
+
+#[cfg(feature = "vst3")]
+nih_export_vst3!(Nordicoe);
+
 // ───────────────────────────── interfaz ─────────────────────────────
 
 /// Tamaño de la pantalla principal (solo Windows); en otros sistemas no se limita.

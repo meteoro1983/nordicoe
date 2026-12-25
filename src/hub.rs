@@ -139,10 +139,19 @@ impl Hub {
         &self.dir
     }
 
-    /// Bibliotecas de dominio público que viajan con el plugin: carpeta `NORDICOe_Fijas` junto al `.clap`
-    /// (si no se encuentra, `Fijas` dentro de la carpeta de configuración).
+    /// Bibliotecas que viajan con el plugin: carpeta `NORDICOe_Fijas` junto al `.clap`. El VST3 está dentro de
+    /// `NORDICOe.vst3/Contents/x86_64-win/`, así que también se mira junto al paquete y en la carpeta CLAP del
+    /// usuario, para no tener dos copias. Si no está en ningún lado, `Fijas` dentro de la configuración.
     pub fn dir_fijas(&self) -> PathBuf {
-        carpeta_del_plugin().map(|d| d.join("NORDICOe_Fijas")).filter(|d| d.is_dir()).unwrap_or_else(|| self.dir.join("Fijas"))
+        let propia = carpeta_del_plugin();
+        let junto_al_vst3 = propia.as_deref().and_then(|d| d.ancestors().nth(3)).map(Path::to_path_buf);
+        let clap = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs").join("Common").join("CLAP"));
+        [propia, junto_al_vst3, clap]
+            .into_iter()
+            .flatten()
+            .map(|d| d.join("NORDICOe_Fijas"))
+            .find(|d| d.is_dir())
+            .unwrap_or_else(|| self.dir.join("Fijas"))
     }
 
     fn carpetas(&self) -> Vec<PathBuf> {

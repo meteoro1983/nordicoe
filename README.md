@@ -1,6 +1,8 @@
+> Por ahora no hay versiones para descargar: este repositorio está para mostrar el proyecto.
+
 # NORDICOe — ficha técnica
 
-**Instrumento eléctrico de escenario en capas: órgano, piano y sample/sinte.** Plugin CLAP para Windows, escrito en Rust.
+**Instrumento eléctrico de escenario en capas: órgano, piano y sample/sinte.** Plugin CLAP y VST3 para Windows, escrito en Rust.
 Creado por Matías (Meteoro) · 2026 · versión 0.1.0
 
 ## Qué propone
@@ -42,12 +44,12 @@ Lo que lo distingue es el detalle con el que se lo ideó:
 
 | | |
 |---|---|
-| Formato | CLAP (64 bits), Windows |
+| Formato | CLAP y VST3 (64 bits), Windows |
 | Lenguaje | Rust · nih-plug · egui |
 | Secciones | Órgano, Piano, Sample/Sinte, en capas, con split opcional |
 | Teclado en pantalla | 73 teclas |
 | Bibliotecas | SoundFont 2 (las aporta el usuario o vienen en el pack aparte) |
-| Licencia del código | MIT |
+| Licencia del código | MIT (el binario VST3 se distribuye bajo GPLv3 por el enlace que usa) |
 
 NORDICOe no está afiliado ni respaldado por Clavia/Nord, Hammond, Leslie, GSi ni AIR. Las marcas se nombran solo para
 describir referencias y compatibilidad, y pertenecen a sus dueños.
@@ -62,7 +64,8 @@ El detalle completo, crate por crate y con sus textos, está en `LICENCIAS_TERCE
 | CLAP (formato) / clap-sys | MIT · MIT/Apache-2.0 |
 | egui, epaint, baseview | MIT/Apache-2.0 |
 | Tipografías incluidas en egui | OFL-1.1 y Ubuntu Font Licence 1.0 |
-| Resto de dependencias Rust | MIT, Apache-2.0, ISC, Zlib, BSL-1.0 y compatibles (ninguna GPL) |
+| Resto de dependencias Rust | MIT, Apache-2.0, ISC, Zlib, BSL-1.0 y compatibles |
+| vst3-sys (solo en el binario VST3) | GPL-3.0 |
 | IR del gabinete rotatorio «Rotary L 984» (IR-Library, itsmusician) | MIT |
 | Escáner de vibrato: Werner, Dunkel, Germain, DAFx-16 | artículo académico citado |
 | Tipografías del panel: Barlow Condensed, Titillium Web, Michroma, Share Tech Mono, DIN 1451 (Peter Wiegel) y las del selector de pantalla | SIL OFL 1.1 |
@@ -82,3 +85,9 @@ Las bibliotecas no son parte de NORDICOe: se muestran a nombre de su autor.
     cargo build --release
 
 Copiar `target/release/nordicoe.dll` como `NORDICOe.clap` en la carpeta CLAP del sistema.
+
+VST3 (binario bajo GPLv3):
+
+    cargo build --release --features vst3 --target-dir target/vst3
+
+Copiar `target/vst3/release/nordicoe.dll` como `NORDICOe.vst3/Contents/x86_64-win/NORDICOe.vst3` en la carpeta VST3.

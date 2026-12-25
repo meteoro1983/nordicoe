@@ -97,6 +97,10 @@
 | unicode-segmentation 1.13.3 | MIT OR Apache-2.0 | kwantam, Manish Goregaokar |
 | uuid 0.8.2 | Apache-2.0 OR MIT | Ashley Mannix<ashleymannix@live.com.au>, Christopher Armstrong, Dylan DPC<dylan.dpc@gmail.com> |
 | version_check 0.9.5 | MIT/Apache-2.0 | Sergio Benitez |
+| vst3-com 0.1.0 | MIT | Microsoft Corp., Mike Hilgendorf |
+| vst3-com-macros 0.2.0 | MIT | Microsoft Corp. |
+| vst3-com-macros-support 0.2.0 | MIT | Microsoft Corp. |
+| vst3-sys 0.1.0 | GPLv3 | Mike Hilgendorf, Mirko Covizzi |
 | widestring 1.2.1 | MIT OR Apache-2.0 |  |
 | winapi 0.3.9 | MIT/Apache-2.0 | Peter Atashian |
 | winapi-util 0.1.11 | Unlicense OR MIT | Andrew Gallant |

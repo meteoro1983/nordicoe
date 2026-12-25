@@ -3,7 +3,7 @@ import json, os, shutil, subprocess, sys
 
 raiz = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 destino = sys.argv[1]
-m = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--filter-platform", "x86_64-pc-windows-msvc"], cwd=raiz, capture_output=True, check=True).stdout.decode("utf-8"))
+m = json.loads(subprocess.run(["cargo", "metadata", "--features", "vst3", "--format-version", "1", "--filter-platform", "x86_64-pc-windows-msvc"], cwd=raiz, capture_output=True, check=True).stdout.decode("utf-8"))
 usados = {n["id"] for n in m["resolve"]["nodes"]}
 textos = os.path.join(destino, "LICENCIAS")
 os.makedirs(textos, exist_ok=True)

@@ -10,11 +10,13 @@ publish = false
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-# Solo CLAP: el binding VST3 de nih-plug es GPLv3, no se activa (default-features = false).
+# VST3 va aparte (feature `vst3`): su binding en nih-plug es GPLv3, y así el CLAP queda sin nada GPL.
 nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", default-features = false }
 nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
 png = "0.18.1"
 
 [features]
+# Compila además el plugin VST3; ese binario queda bajo GPLv3.
+vst3 = ["nih_plug/vst3"]
 # La vista FOTO y el importador no forman parte de esta versión.
 vista_foto = []
