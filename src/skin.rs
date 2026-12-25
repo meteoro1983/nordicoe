@@ -354,7 +354,7 @@ pub fn f_lcd(tam: f32) -> FontId {
 }
 
 /// PNG → imagen de egui (acepta RGB y RGBA de 8 bits).
-fn decodificar(bytes: &[u8]) -> ColorImage {
+pub(crate) fn decodificar(bytes: &[u8]) -> ColorImage {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut lector = dec.read_info().expect("PNG ilegible");

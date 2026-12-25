@@ -2037,7 +2037,8 @@ mod ui {
     }
 
     fn diseno_completo() -> (f32, f32) {
-        (1888.0 + FX_EXTRA + 2.0 * (TAPA - 40.0), 749.0)
+        let alto = 749.0;
+        (1888.0 + FX_EXTRA + 2.0 * (TAPA - 40.0), alto)
     }
 
     /// Tamaño del diseño (en unidades del diseño) según el modo: completo con teclado de 73 teclas y costados rojos, o solo panel (rack).
