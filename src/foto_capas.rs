@@ -29,7 +29,7 @@ fn pieza(p: &egui::Painter, sk: &skin::Skin, origen: Rect, destino: Rect) {
 }
 
 fn letra(ui: &egui::Ui, x: f32, y: f32, texto: &str, tam: f32) {
-    ui.painter().text(fp(x, y), Align2::CENTER_CENTER, texto, skin::f_titulo(tam * FOTO_K), Color32::from_rgb(232, 232, 228));
+    ui.painter().text(fp(x, y), Align2::CENTER_CENTER, texto, skin::f_titulo(tam * foto_k()), Color32::from_rgb(232, 232, 228));
 }
 
 /// Perilla del render puesta en otro lugar, con su escala 0–10 y su nombre.
@@ -38,9 +38,9 @@ fn perilla(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, x: f32, 
         let a = (-135.0 + 27.0 * k as f32).to_radians();
         letra(ui, x + a.sin() * (radio + 11.0), y - a.cos() * (radio + 11.0), &k.to_string(), 13.0);
     }
-    ui.painter().circle_filled(fp(x, y + 3.0), (radio + 2.0) * FOTO_K, Color32::from_black_alpha(120));
+    ui.painter().circle_filled(fp(x, y + 3.0), (radio + 2.0) * foto_k(), Color32::from_black_alpha(120));
     let c = fp(x, y);
-    let r = radio * FOTO_K;
+    let r = radio * foto_k();
     let resp = ui.interact(Rect::from_center_size(c, vec2(r, r) * 2.4), egui::Id::new(("capa-knob", param.name(), x as i32, y as i32)), Sense::click_and_drag());
     if !learn_toma(param, &resp) {
         if resp.drag_started() {
@@ -194,7 +194,7 @@ fn capas_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, keys:
     let cabeza = Rect::from_min_max(fp(x0, 99.0), fp(x1, 124.0));
     ui.painter().rect_filled(cabeza, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, Color32::from_rgb(226, 226, 222));
     let nombre = ["ORGAN · 2", "PIANO · 2", "SAMPLE · 2", "MIXER · 2"][c];
-    ui.painter().text(cabeza.center(), Align2::CENTER_CENTER, nombre, skin::f_marca(19.0 * FOTO_K), TINTA_OSCURA);
+    ui.painter().text(cabeza.center(), Align2::CENTER_CENTER, nombre, skin::f_marca(19.0 * foto_k()), TINTA_OSCURA);
     if ui.interact(cabeza, egui::Id::new("capa-volver"), Sense::click()).on_hover_text("Clic en el título para volver").clicked() {
         fijar_capa(&ctx, None);
     }
@@ -271,6 +271,9 @@ fn capas_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, keys:
                     set_bool(setter, &p.ss_fvel, !p.ss_fvel.value());
                 }
             }
+            if !piano && tecla(ui, "skip", cx, 535.0, 90.0, Tecla::Gris, "SIN ATAQUE", Some(p.ss_skip.value()), "Arranca el sample pasado el ataque (solo Nord Samples)").clicked() {
+                set_bool(setter, &p.ss_skip, !p.ss_skip.value());
+            }
             usuarios_foto(ui, setter, p, hub, if piano { PanelUser::Piano } else { PanelUser::Sample }, cx);
             if tecla(ui, "editar", cx, 590.0, 70.0, Tecla::Negra, "EDIT", None, "Editor de sonido en la pantalla grande").clicked() {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), if piano { 5_i32 } else { 4 }));
@@ -304,7 +307,7 @@ fn mixer_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: 
             };
             perilla(ui, setter, nivel_de_capa(p, m, capa), x, y, 27.0, ["A", "B", "C"][capa]);
             led_foto(ui, x - 38.0, y - 36.0, sel == capa, 0);
-            let zona = Rect::from_center_size(fp(x, y + 71.0), vec2(104.0, 20.0) * FOTO_K);
+            let zona = Rect::from_center_size(fp(x, y + 71.0), vec2(104.0, 20.0) * foto_k());
             ui.painter().rect_filled(zona, 3.0, Color32::from_rgb(10, 12, 20));
             ui.painter().with_clip_rect(zona).text(zona.center(), Align2::CENTER_CENTER, nombre, skin::f_px(8.0), DISPLAY_INK);
             let r = ui.interact(zona, egui::Id::new(("capa-nombre", fila, capa)), Sense::click()).on_hover_text("Clic: elige esta capa y muestra su lista en la pantalla chica. Clic derecho en B o C: la vacía. También podés arrastrar un sonido de la lista hasta la perilla.");
@@ -320,7 +323,7 @@ fn mixer_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: 
                 }
             }
             if let Some(a) = &arrastre {
-                let destino = Rect::from_center_size(fp(x, y), vec2(104.0, 110.0) * FOTO_K);
+                let destino = Rect::from_center_size(fp(x, y), vec2(104.0, 110.0) * foto_k());
                 if a.motor == m && ui.rect_contains_pointer(destino) {
                     ui.painter().rect_stroke(destino, 6.0, Stroke::new(2.0_f32, Color32::from_rgb(255, 196, 64)), egui::StrokeKind::Inside);
                     if ui.input(|i| i.pointer.any_released()) {
@@ -397,8 +400,8 @@ const GUIA: [(&str, Rect, &[Ficha]); 5] = [
     ("PROGRAM", Rect { min: pos2(1095.0, 99.0), max: pos2(1431.0, 613.0) }, &[
         ("STORE", 1146.0, 170.0, 90.0, 90.0, "Guarda lo que suena como preset. Otra vez STORE para confirmar."),
         ("KBD SPLIT", 1252.0, 170.0, 90.0, 90.0, "Parte el teclado en LO y UP."),
-        ("VALUE", 1356.0, 165.0, 90.0, 90.0, "Sensibilidad a la fuerza de las teclas."),
-        ("PANTALLA", 1253.0, 310.0, 290.0, 150.0, "Muestra el programa y los sonidos. Doble clic abre esta guía."),
+        ("LIST/VALUE", 1356.0, 165.0, 90.0, 90.0, "Recorre la lista del módulo encendido (el último que tocaste): girar pasa de sonido, clic salta de banco. Clic derecho: VELOCITY, la sensibilidad a la fuerza de las teclas."),
+        ("PANTALLA", 1253.0, 310.0, 290.0, 150.0, "Muestra el programa y los sonidos. Doble clic abre las librerías y bancos; AJUSTES y GUÍA están al costado."),
         ("PROGRAMAS", 1253.0, 455.0, 320.0, 70.0, "Cuatro programas. Clic derecho: SYSTEM ajustes, SOUND editor, PROG INIT, ORGANIZE presets."),
         ("LOAD", 1135.0, 564.0, 80.0, 45.0, "LIVE MODE abre tus presets."),
         ("PAGE · SHIFT", 1320.0, 566.0, 200.0, 80.0, "PAGE cambia la página de USER. SHIFT abre los ajustes."),
@@ -441,7 +444,25 @@ fn guia_foto(ui: &mut egui::Ui, ctx: &egui::Context, p: &NordicoeParams, pag: us
     ctx.data_mut(|d| d.insert_temp(id, sel));
     let f = fichas[sel];
     let marca = Rect::from_min_max(en_dibujo(f.1 - f.3 / 2.0, f.2 - f.4 / 2.0), en_dibujo(f.1 + f.3 / 2.0, f.2 + f.4 / 2.0));
-    ui.painter().rect_stroke(marca, 5.0, Stroke::new(2.5_f32, DISPLAY_INK), egui::StrokeKind::Outside);
+    // Lo que se explica queda iluminado y el resto del panel, en sombra.
+    let sombra = Color32::from_black_alpha(150);
+    let m = marca.intersect(dibujo);
+    for r in [
+        Rect::from_min_max(dibujo.min, pos2(dibujo.right(), m.top())),
+        Rect::from_min_max(pos2(dibujo.left(), m.bottom()), dibujo.max),
+        Rect::from_min_max(pos2(dibujo.left(), m.top()), pos2(m.left(), m.bottom())),
+        Rect::from_min_max(pos2(m.right(), m.top()), pos2(dibujo.right(), m.bottom())),
+    ] {
+        ui.painter().rect_filled(r, 0.0, sombra);
+    }
+    let ambar = Color32::from_rgb(255, 196, 64);
+    ui.painter().rect_stroke(marca, 5.0, Stroke::new(3.0_f32, ambar), egui::StrokeKind::Outside);
+    // Flecha desde la explicación hasta la zona marcada.
+    let desde = pos2(x0 - 2.0, area.top() + fichas.len().div_ceil(2) as f32 * 36.0 + 28.0);
+    let hasta = pos2((marca.right() + 6.0).min(x0 - 12.0), marca.center().y);
+    let dir = (hasta - desde).normalized();
+    ui.painter().line_segment([desde, hasta - dir * 10.0], Stroke::new(3.0_f32, ambar));
+    ui.painter().add(egui::Shape::convex_polygon(vec![hasta, hasta - dir * 14.0 + dir.rot90() * 7.0, hasta - dir * 14.0 - dir.rot90() * 7.0], ambar, Stroke::NONE));
     // caja de texto tutorial
     let caja = Rect::from_min_max(pos2(x0, area.top() + fichas.len().div_ceil(2) as f32 * 36.0 + 8.0), area.max);
     ui.painter().rect_stroke(caja, 8.0, Stroke::new(1.5_f32, DISPLAY_INK.linear_multiply(0.6)), egui::StrokeKind::Inside);

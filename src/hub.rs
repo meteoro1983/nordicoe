@@ -251,6 +251,7 @@ impl Hub {
                 return;
             }
             let registro = hub.registro.lock().unwrap().clone();
+            let ruta = crate::engine::npno::resolver(&ruta, &hub.carpetas());
             let resultado = biblioteca::cargar(&ruta, &registro);
             if hub.pedido[r].load(Ordering::Acquire) != n {
                 return; // mientras tanto se eligió otra cosa

@@ -22,7 +22,7 @@ impl Sprite {
 /// El canto de arriba se funde sobre la chapa: `from_rgba_unmultiplied` premultiplica en luz lineal y
 /// aviva los semitransparentes (quedaba una banda), así que se premultiplica en gamma.
 fn ajustar(nombre: &str, mut img: ColorImage) -> ColorImage {
-    if nombre == "labio_sup" || nombre == "aro_master" || nombre.starts_with("led_") {
+    if nombre == "labio_sup" || nombre.ends_with("_render") || nombre.starts_with("sombra_") || nombre.starts_with("costado_") || nombre == "chapa_render" || nombre == "presentacion" || nombre == "taquito" || nombre == "aro_master" || nombre.starts_with("led_") {
         for c in &mut img.pixels {
             let [r, g, b, a] = c.to_srgba_unmultiplied();
             let m = |v: u8| ((v as u16 * a as u16 + 127) / 255) as u8;
@@ -155,6 +155,15 @@ sprites!(
     foto_tira_marron,
     foto_taco,
     foto_fichas,
+    sombra_tecla,
+    sombra_cuello,
+    chapa_render,
+    electric,
+    presentacion,
+    acerca,
+    costado_izq,
+    costado_der,
+    taquito,
 );
 
 impl Skin {
@@ -490,7 +499,7 @@ pub fn chapa(ctx: &Context) -> TextureHandle {
     if let Some(t) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
         return t;
     }
-    let img = decodificar(include_bytes!("../assets/gui/chapa_roja.png"));
+    let img = decodificar(include_bytes!("../assets/gui/chapa_cuerpo.png"));
     let t = ctx.load_texture("chapa_roja", img, TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::LINEAR });
     ctx.data_mut(|d| d.insert_temp(id, t.clone()));
     t

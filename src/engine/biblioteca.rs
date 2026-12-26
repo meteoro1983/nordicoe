@@ -550,9 +550,11 @@ impl Rechazo {
 }
 
 fn evaluar(ruta: &Path, banco: &Banco, registro: &Registro) -> Result<Ficha, Rechazo> {
-    let archivo = ruta.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let entrada = registro.entrada_de(ruta);
-    let forzada = entrada.as_ref().and_then(|e| e.categoria);
+    // Un .npno figura con el nombre de su SF2 convertido: así le valen los mismos créditos y clasificación.
+    let logica = super::npno::ruta_logica(ruta);
+    let archivo = logica.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let entrada = registro.entrada_de(&logica);
+    let forzada = entrada.as_ref().and_then(|e| e.categoria).or_else(|| super::npno::es_npno(ruta).then_some(Categoria::Piano));
     let diag = diagnosticar(&archivo, banco, forzada);
     let validos = presets_validos(&archivo, banco, forzada);
     if validos.is_empty() {
@@ -580,15 +582,28 @@ fn evaluar(ruta: &Path, banco: &Banco, registro: &Registro) -> Result<Ficha, Rec
     Ok(Ficha { ruta: ruta.to_path_buf(), archivo, tam_mb, sonidos, creador, fuente: e.fuente, licencia: e.licencia, uso, clase_forzada: e.clase })
 }
 
+/// SF2, o piano de Nord leído directo.
+fn abrir_banco(ruta: &Path, con_audio: bool) -> Result<Banco, String> {
+    if super::npno::es_npno(ruta) {
+        super::npno::abrir(ruta, con_audio)
+    } else if super::nsmp::es_nsmp(ruta) {
+        super::nsmp::abrir(ruta, con_audio)
+    } else if con_audio {
+        Banco::abrir(ruta)
+    } else {
+        Banco::inspeccionar(ruta)
+    }
+}
+
 /// Mira una biblioteca **sin cargar el audio** y la somete a las reglas.
 pub fn inspeccionar(ruta: &Path, registro: &Registro) -> Result<Ficha, Rechazo> {
-    let banco = Banco::inspeccionar(ruta).map_err(Rechazo::Archivo)?;
+    let banco = abrir_banco(ruta, false).map_err(Rechazo::Archivo)?;
     evaluar(ruta, &banco, registro)
 }
 
 /// Carga una biblioteca con su audio y la somete a las reglas.
 pub fn cargar(ruta: &Path, registro: &Registro) -> Result<Cargada, Rechazo> {
-    let banco = Banco::abrir(ruta).map_err(Rechazo::Archivo)?;
+    let banco = abrir_banco(ruta, true).map_err(Rechazo::Archivo)?;
     let ficha = evaluar(ruta, &banco, registro)?;
     Ok(Cargada { ficha, banco: Arc::new(banco) })
 }
@@ -619,7 +634,7 @@ pub fn escanear(entradas: &[std::path::PathBuf], registro: &Registro, limite: us
                     juntar(&h, salida, limite);
                 }
             }
-        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("sf2")) {
+        } else if super::npno::es_nord(p) || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("sf2")) {
             salida.push(p.to_path_buf());
         }
     }
@@ -642,6 +657,9 @@ pub fn escanear(entradas: &[std::path::PathBuf], registro: &Registro, limite: us
             Err(Rechazo::Archivo(_)) => out.con_error += 1,
         }
     }
+    // Si algo está como archivo de Nord y como SF2 convertido, queda el de Nord.
+    let directos: std::collections::HashSet<String> = out.fichas.iter().filter(|f| super::npno::es_nord(&f.ruta)).map(|f| f.archivo.to_lowercase()).collect();
+    out.fichas.retain(|f| super::npno::es_nord(&f.ruta) || !directos.contains(&f.archivo.to_lowercase()));
     out.fichas.sort_by(|a, b| a.archivo.to_lowercase().cmp(&b.archivo.to_lowercase()));
     out
 }

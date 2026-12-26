@@ -33,12 +33,14 @@ pub struct Controles {
     /// DECAY/RELEASE: 0,5 = sustain; menos = decae sosteniendo la tecla (de ~60 s a ~0,3 s);
     /// más = la caída al soltar se alarga (de ~0,1 s a ~6 s).
     pub decay_release: f32,
+    /// SIN ATAQUE: cada nota arranca en el punto alternativo de la muestra, si lo trae.
+    pub sin_ataque: bool,
 }
 
 impl Controles {
     /// Respeta el SF2 tal cual lo definió su autor.
     pub fn neutro() -> Self {
-        Self { dinamica: 3, filtro_vel: false, ataque: 0.0, decay_release: 0.5 }
+        Self { dinamica: 3, filtro_vel: false, ataque: 0.0, decay_release: 0.5, sin_ataque: false }
     }
 
     fn ataque_s(&self) -> f32 {
@@ -67,6 +69,17 @@ impl Controles {
     fn corte_vel_hz(v127: u8) -> f32 {
         1000.0 * 18f32.powf((v127.max(1) as f32 / 127.0).powf(0.8))
     }
+}
+
+/// Corrección en dB (por velocidad 1..127) para los pianos de Nord: sus capas ya vienen grabadas a
+/// distinto volumen y, sumada la curva del SF2, las notas suaves se perdían (−49 dB a velocidad 8 contra
+/// −33 en Pianoteq 9) y las fuertes se apretaban arriba. Medida el 2026-12-25 contra el preset de fábrica.
+fn correccion_piano_db(v127: u8) -> f32 {
+    const PUNTOS: [(f32, f32); 9] = [(8.0, 16.2), (16.0, 8.3), (32.0, 2.0), (48.0, -1.2), (64.0, -3.0), (80.0, -3.0), (96.0, -3.0), (112.0, -1.9), (127.0, 0.0)];
+    let v = f32::from(v127).clamp(PUNTOS[0].0, 127.0);
+    let i = PUNTOS.iter().position(|p| v <= p.0).unwrap_or(8).max(1);
+    let ((x0, y0), (x1, y1)) = (PUNTOS[i - 1], PUNTOS[i]);
+    y0 + (y1 - y0) * (v - x0) / (x1 - x0)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -262,8 +275,12 @@ impl Sampler {
             let paso = (m.tasa as f64 / self.sr as f64) * 2f64.powf(cents as f64 / 1200.0);
             // Velocidad → amplitud (DYNAMICS) y atenuación de la zona.
             let c = self.controles;
-            let ganancia = c.ganancia_vel(v127) * 10f32.powf(-z.atenuacion_db / 20.0);
-            let ataque = z.env.ataque + c.ataque_s();
+            let toque_db = if banco.curva_piano { correccion_piano_db(v127) } else { 0.0 };
+            let ganancia = c.ganancia_vel(v127) * 10f32.powf((toque_db - z.atenuacion_db) / 20.0);
+            // Entrar a mitad de la onda necesita un fundido corto para que no haga clic.
+            let salta = c.sin_ataque && z.ini_alt > z.inicio;
+            let ataque = (z.env.ataque + c.ataque_s()).max(if salta { 0.012 } else { 0.0 });
+            let arranque = if salta { z.ini_alt } else { z.inicio };
             let k_decaer = match c.decaer_s() {
                 Some(t) => 10f32.powf(-5.0 / (t * self.sr)),
                 None if z.env.decaer > 0.0 => 10f32.powf(-5.0 / (z.env.decaer * self.sr)),
@@ -284,7 +301,7 @@ impl Sampler {
                 nota,
                 preset: self.preset as u16,
                 zona: zi as u32,
-                pos: z.inicio as f64,
+                pos: arranque as f64,
                 paso,
                 etapa: if z.env.retardo > 0.0 { Etapa::Retardo } else { Etapa::Ataque },
                 t: 0.0,

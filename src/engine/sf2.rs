@@ -57,6 +57,8 @@ pub struct Zona {
     pub fin: i64,
     pub ini_loop: i64,
     pub fin_loop: i64,
+    /// Arranque alternativo, pasado el ataque (solo Nord Samples; igual a `inicio` si no hay).
+    pub ini_alt: i64,
     /// Tecla en la que la muestra suena a su altura original.
     pub tono_raiz: i32,
     /// Afinación fija en centésimas (gruesa + fina + corrección de la muestra).
@@ -93,6 +95,8 @@ pub struct Banco {
     pub n_smpl: usize,
     pub muestras: Vec<Muestra>,
     pub presets: Vec<Preset>,
+    /// Piano de Nord (.npno): se le corrige la respuesta a la velocidad.
+    pub curva_piano: bool,
 }
 
 // ---------------------------------------------------------------- generadores (SF2.04 §8.1.2)
@@ -285,7 +289,7 @@ impl Banco {
             .collect();
         muestras.pop(); // registro terminal "EOS"
         let presets = construir_presets(&t, &muestras, n_smpl);
-        Ok(Banco { info, smpl, n_smpl, muestras, presets })
+        Ok(Banco { info, smpl, n_smpl, muestras, presets, curva_piano: false })
     }
 
     /// Cantidad total de zonas de todos los presets.
@@ -409,6 +413,7 @@ fn zona_resuelta(ig: &Gens, pg: &Gens, muestras: &[Muestra], n_smpl: usize) -> O
         },
         clase_excl: ig[G_CLASE_EXCL as usize].unwrap_or(0).max(0) as u16,
         al_soltar: false,
+        ini_alt: inicio,
     })
 }
 

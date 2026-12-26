@@ -3,23 +3,43 @@
 // Se incluye dentro de `mod ui`. Las coordenadas son las del render visto a 2576 × 639.
 
 /// El render (de x 60 a 2518) ocupa el mismo ancho que los seis módulos dibujados.
-const FOTO_K: f32 = (1531.0 + FX_EXTRA) / 2458.0;
+const FOTO_K_BASE: f32 = (1531.0 + FX_EXTRA) / 2458.0;
+/// Cuánto se agranda el panel en el modo completo sobre su tamaño en el Electro real, para que se lea.
+const PANEL_K: f32 = 1.14;
+
+fn foto_k() -> f32 {
+    FOTO_K_BASE * FOTO_AUMENTO.with(|a| a.get())
+}
 
 thread_local! {
+    static FOTO_AUMENTO: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
     /// Distingue los controles de la foto chica de MINI (1) de los de la pestaña (0).
     static FOTO_SAL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// Dónde cae el (0, 0) del render en el diseño; se fija en cada cuadro.
     static FOTO_ORIGEN: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
 }
 
+/// Entre ORGAN y PROGRAM el render trae un hueco de más: de `CORTE` en adelante todo se corre `CORRIDO` a la
+/// izquierda, para que los módulos queden separados parejo. Se corta por una franja vacía del panel.
+const CORTE: f32 = 1034.0;
+const CORRIDO: f32 = 55.0;
+
+fn corrido(x: f32) -> f32 {
+    if x >= CORTE + CORRIDO / 2.0 { x - CORRIDO } else { x }
+}
+
 fn fp(x: f32, y: f32) -> egui::Pos2 {
+    fp_sin_correr(corrido(x), y)
+}
+
+fn fp_sin_correr(x: f32, y: f32) -> egui::Pos2 {
     let (ox, oy) = FOTO_ORIGEN.with(|o| o.get());
-    pos2(ox + x * FOTO_K, oy + y * FOTO_K)
+    pos2(ox + x * foto_k(), oy + y * foto_k())
 }
 
 /// Zona de clic centrada en (x, y); oscurece mientras se la aprieta.
 fn zona_foto(ui: &mut egui::Ui, id: &str, x: f32, y: f32, w: f32, h: f32, ayuda: &str) -> egui::Response {
-    let r = Rect::from_center_size(fp(x, y), vec2(w, h) * FOTO_K);
+    let r = Rect::from_center_size(fp(x, y), vec2(w, h) * foto_k());
     let resp = ui.interact(r, egui::Id::new(("foto", FOTO_SAL.with(|s| s.get()), id)), Sense::click());
     if resp.is_pointer_button_down_on() {
         ui.painter().rect_filled(r.shrink(3.0), 4.0, Color32::from_black_alpha(70));
@@ -31,7 +51,7 @@ fn zona_foto(ui: &mut egui::Ui, id: &str, x: f32, y: f32, w: f32, h: f32, ayuda:
 
 fn led_foto(ui: &egui::Ui, x: f32, y: f32, on: bool, color: u8) {
     let sk = skin::obtener(ui.ctx());
-    let lado = 26.0 * FOTO_K;
+    let lado = 26.0 * foto_k();
     let s = sk.led_para(if on { color } else { 4 }, lado * esc_actual(ui));
     skin::imagen(ui.painter(), s, Rect::from_center_size(fp(x, y), vec2(lado, lado)), Color32::WHITE);
 }
@@ -39,7 +59,7 @@ fn led_foto(ui: &egui::Ui, x: f32, y: f32, on: bool, color: u8) {
 /// Gira la tapa de la perilla de la propia foto: mismos píxeles, con la marca apuntando al valor.
 fn knob_foto(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, x: f32, y: f32, radio: f32, base: f32) {
     let c = fp(x, y);
-    let r = radio * FOTO_K;
+    let r = radio * foto_k();
     let resp = ui.interact(Rect::from_center_size(c, vec2(r, r) * 2.6), egui::Id::new(("foto-knob", FOTO_SAL.with(|s| s.get()), param.name())), Sense::click_and_drag());
     if !learn_toma(param, &resp) {
         if resp.drag_started() {
@@ -60,7 +80,13 @@ fn knob_foto(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, x: f32
     }
     learn_anillo(ui, param, c, r + 4.0);
     let _ = resp.on_hover_text(format!("{}: {}", param.name(), param));
-    let ang = (-135.0 + 270.0 * param.unmodulated_normalized_value() - base).to_radians();
+    girar_tapa(ui, x, y, radio, (-135.0 + 270.0 * param.unmodulated_normalized_value() - base).to_radians());
+}
+
+/// Redibuja girado `ang` el disco de la foto centrado en (x, y).
+fn girar_tapa(ui: &egui::Ui, x: f32, y: f32, radio: f32, ang: f32) {
+    let c = fp(x, y);
+    let r = radio * foto_k();
     let (sen, cos) = ang.sin_cos();
     let sk = skin::obtener(ui.ctx());
     let textura = if x < 1288.0 { &sk.foto_izq } else { &sk.foto_der };
@@ -79,6 +105,15 @@ fn knob_foto(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, x: f32
     ui.painter().add(egui::Shape::mesh(m));
 }
 
+/// Perilla sin fin: acumula los pasos dados para que la tapa quede girada.
+fn girar_select(ui: &egui::Ui, id: egui::Id, paso: i32) -> i32 {
+    ui.ctx().data_mut(|d| {
+        let n = d.get_temp::<i32>(id).unwrap_or(0) + paso;
+        d.insert_temp(id, n);
+        n
+    })
+}
+
 /// Drawbar: el tirador de la foto sobre su ranura; se arrastra hacia abajo para abrirlo.
 fn tirador_foto(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, k: usize) {
     const PASO: f32 = 22.0;
@@ -93,7 +128,7 @@ fn tirador_foto(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, k: 
         if resp.dragged() || resp.clicked() {
             if let Some(q) = resp.interact_pointer_pos() {
                 // la mano toma el tirador por la mitad
-                let nuevo = (((q.y - fp(0.0, 0.0).y) / FOTO_K - 51.0 - 279.0) / PASO).clamp(0.0, 8.0).round();
+                let nuevo = (((q.y - fp(0.0, 0.0).y) / foto_k() - 51.0 - 279.0) / PASO).clamp(0.0, 8.0).round();
                 if resp.clicked() {
                     set_f(setter, param, nuevo);
                 } else {
@@ -131,8 +166,73 @@ fn abrir_lista(ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, m:
         engine::MotorSel::Piano => set_bool(setter, &p.piano_sf2, true),
         engine::MotorSel::Sample => set_bool(setter, &p.sample_sf2, true),
     }
+    recordar_motor(ctx, m);
     fijar_foco(ctx, Some(m));
     fijar_expandido(ctx, true);
+}
+
+/// LED con su número al lado, para los selectores de tres niveles.
+fn numero_foto(ui: &egui::Ui, x: f32, y: f32, k: usize, on: bool) {
+    led_foto(ui, x, y, on, 0);
+    ui.painter().text(fp(x + 11.0, y), Align2::LEFT_CENTER, format!("{}", k + 1), skin::f_cond(16.0 * foto_k()), Color32::WHITE);
+}
+
+const ID_ULTIMO_MOTOR: &str = "nordicoe-ultimo-motor";
+const ID_VALOR_VELOCITY: &str = "nordicoe-valor-velocity";
+
+fn recordar_motor(ctx: &egui::Context, m: engine::MotorSel) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_ULTIMO_MOTOR), m as u8));
+}
+
+/// El módulo que maneja LIST / VALUE: el de la lista abierta; si no, el último tocado que siga encendido; si no, el primero encendido.
+fn motor_activo(ctx: &egui::Context, p: &NordicoeParams) -> engine::MotorSel {
+    use engine::MotorSel::{Organ, Piano, Sample};
+    if let Some(m) = leer_foco(ctx).filter(|_| foco_crudo(ctx) != 3) {
+        return m;
+    }
+    let encendido = |m: engine::MotorSel| canal_de(p, m).1.value();
+    let ultimo = ctx.data(|d| d.get_temp::<u8>(egui::Id::new(ID_ULTIMO_MOTOR)));
+    if let Some(m) = [Organ, Piano, Sample].into_iter().find(|m| Some(*m as u8) == ultimo && encendido(*m)) {
+        return m;
+    }
+    [Piano, Sample, Organ].into_iter().find(|m| encendido(*m)).unwrap_or(Piano)
+}
+
+/// La perilla LIST / VALUE: como en el Nord, recorre la lista y salta de banco del módulo encendido.
+/// Con clic derecho pasa a su segundo uso, VELOCITY (y con otro clic derecho vuelve).
+fn knob_valor(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>) {
+    use engine::MotorSel::{Organ, Piano, Sample};
+    let id_modo = egui::Id::new(ID_VALOR_VELOCITY);
+    let mut velocity: bool = ctx.data(|d| d.get_temp(id_modo)).unwrap_or(false);
+    let zona = Rect::from_center_size(fp(1356.0, 163.0), vec2(72.0, 72.0) * foto_k());
+    if ui.rect_contains_pointer(zona) && ui.input(|i| i.pointer.secondary_clicked()) {
+        velocity = !velocity;
+        ctx.data_mut(|d| d.insert_temp(id_modo, velocity));
+    }
+    let motor = motor_activo(ctx, p);
+    let nombre = match motor { Organ => "ORGAN", Piano => "PIANO", Sample => "SAMPLE" };
+    if velocity {
+        knob_foto(ui, setter, &p.vel_sens, 1356.0, 163.0, 28.0, 0.0);
+    } else {
+        let r = ui.interact(zona, egui::Id::new(("foto-valor", FOTO_SAL.with(|s| s.get()))), Sense::click_and_drag());
+        let (sonido, banco) = gesto_select(ui, &r);
+        let banco = banco.max(0);
+        let pasos = girar_select(ui, r.id, sonido + banco);
+        girar_tapa(ui, 1356.0, 163.0, 28.0, (pasos as f32 * 24.0).to_radians());
+        r.on_hover_text(format!("LIST ({nombre}): girar (arrastrar o rueda) recorre la lista; clic salta al banco siguiente. Clic derecho: VELOCITY."));
+        if sonido != 0 || banco != 0 {
+            if motor == Sample && !p.sample_sf2.value() && sonido == 0 {
+                let tipos = [StringsChoice::Ensemble, StringsChoice::Synth, StringsChoice::Choir, StringsChoice::Orchestra];
+                let i = tipos.iter().position(|t| *t == p.strings_sel.value()).unwrap_or(0);
+                aplicar_tipo(setter, p, tipos[(i as i32 + banco).rem_euclid(4) as usize]);
+            } else {
+                pasar_sonido(ctx, hub, motor, sonido, banco);
+            }
+        }
+    }
+    let rotulo = if velocity { format!("VELOCITY {:.0}%", p.vel_sens.value() * 100.0) } else { format!("LIST: {nombre}") };
+    ui.painter().text(fp(1356.0, 222.0), Align2::CENTER_CENTER, rotulo, skin::f_cond(9.5), Color32::WHITE);
+    cartel_sonido(ui, Organ, fp(480.0, 430.0), 300.0 * foto_k());
 }
 
 /// Encendido, zona LO/UP, octava y sustain de un canal.
@@ -151,6 +251,9 @@ fn canal_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, m: en
         led_foto(ui, lo.0 + dx, lo.1, on.value() && (!opcion_split::habilitado() || zona.value() == z), 1);
     }
     let z = zona_foto(ui, &id("on"), boton.0, boton.1, 74.0, 38.0, if opcion_split::habilitado() { "ZONE SELECT: LO → UP → apagado. Clic derecho: ON / OFF. UP enciende el split si estaba apagado." } else { "ON / OFF del canal, en todo el teclado. (El split se activa en MENU > SPLIT.)" });
+    if z.clicked() || z.secondary_clicked() {
+        recordar_motor(ui.ctx(), m);
+    }
     if z.clicked() {
         ciclar_zona(setter, p, on, zona);
     }
@@ -209,20 +312,47 @@ fn selector_foto(ui: &mut egui::Ui, setter: &ParamSetter, kind: &IntParam, izq: 
 #[allow(clippy::too_many_arguments)]
 fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, keys: &Keys, hub: &Arc<hub::Hub>, x0: f32, y0: f32) {
     use engine::MotorSel::{Organ, Piano, Sample};
-    FOTO_ORIGEN.with(|o| o.set((x0 - 60.0 * FOTO_K, y0 - 99.0 * FOTO_K)));
+    FOTO_ORIGEN.with(|o| o.set((x0 - 60.0 * foto_k(), y0 - 99.0 * foto_k())));
     let sk = skin::obtener(ctx);
-    for (s, a, b) in [(&sk.foto_izq, 0.0, 1288.0), (&sk.foto_der, 1288.0, 2576.0)] {
-        skin::imagen(ui.painter(), s, Rect::from_min_max(fp(a, 0.0), fp(b, 639.0)), Color32::WHITE);
+    for (s, origen, a, b) in [(&sk.foto_izq, 0.0, 0.0, CORTE), (&sk.foto_izq, 0.0, CORTE + CORRIDO, 1288.0), (&sk.foto_der, 1288.0, 1288.0, 2576.0)] {
+        skin::imagen_parte(ui.painter(), s, Rect::from_min_max(fp(a, 0.0), fp_sin_correr(if b <= CORTE { b } else { b - CORRIDO }, 639.0)), (a - origen) / 1288.0, (b - origen) / 1288.0, 0.0, 1.0, Color32::WHITE);
     }
 
-    // Fichas y tacos del render, apoyados sobre el borde trasero de nuestra chapa (44 sobre los módulos).
-    let borde = 99.0 - 44.0 / FOTO_K + 1.0;
-    skin::imagen(ui.painter(), &sk.foto_fichas, Rect::from_min_max(fp(0.0, borde - 24.5), fp(2576.0, borde)), Color32::WHITE);
+    // Fichas y tacos apoyados sobre el borde trasero de la chapa, ubicados como en el Nord.
+    // Apoyados sobre el filo: el labio de la chapa arranca 2 unidades por encima del cuerpo.
+    let borde = 99.0 - (if es_rack() { 46.0 } else { CONTROLES_Y + 2.0 }) / foto_k();
+    // Una ficha justo encima de cada rótulo: HEADPHONES, LEFT OUT, RIGHT OUT, CONTROL PEDAL y MONITOR IN.
+    for x in [117.0, 196.0, 272.0, 351.0, 423.0] {
+        skin::imagen(ui.painter(), &sk.ficha, Rect::from_min_max(fp_sin_correr(x - 22.0, borde - 18.0), fp_sin_correr(x + 22.0, borde)), Color32::WHITE);
+    }
+    // Los tornillos del render que caen en el borde del recorte salen cortados: se tapan con uno entero.
+    for x in TORNILLOS {
+        skin::imagen(ui.painter(), &sk.tornillo, Rect::from_center_size(fp(x, 80.0), vec2(28.0, 28.0) * foto_k()), Color32::from_gray(105));
+    }
     // Los dos tacos de goma (el render trae uno solo), simétricos respecto del centro del mueble.
-    const IZQUIERDO: f32 = 831.0; // centro del taco izquierdo, corrido hacia adentro respecto del render
-    let centro = (diseno().0 / 2.0 - fp(0.0, 0.0).x) / FOTO_K;
+    const IZQUIERDO: f32 = 680.0; // como en el Nord: después de MONITOR IN, sin tapar ninguna ficha
+    // Se miden contra el mueble entero que se está dibujando: en MINI `diseno()` es el de la ventana chica.
+    let medio = diseno_completo().0 / 2.0;
+    let centro = (medio - fp(0.0, 0.0).x) / foto_k();
     for cx in [IZQUIERDO, 2.0 * centro - IZQUIERDO] {
-        skin::imagen(ui.painter(), &sk.foto_taco, Rect::from_min_max(fp(cx - 61.0, borde - 40.5), fp(cx + 61.0, borde)), Color32::WHITE);
+        skin::imagen(ui.painter(), &sk.foto_taco, Rect::from_min_max(fp_sin_correr(cx - 61.0, borde - 40.5), fp_sin_correr(cx + 61.0, borde)), Color32::WHITE);
+    }
+
+    // Tacos chicos del borde: solo uno cerca de cada punta (al lado de los soportes van las fichas y se pisaban).
+    let y = fp(0.0, borde).y;
+    for d in [-(medio - 14.0 - 69.0), medio - 14.0 - 69.0] {
+        skin::imagen(ui.painter(), &sk.taquito, Rect::from_min_max(pos2(medio + d - 12.5, y - 9.5), pos2(medio + d + 12.5, y + 1.0)), Color32::WHITE);
+    }
+
+    // Los rótulos de la derecha del borde de atrás, con su conector encima, a las distancias del render que marcó
+    // Matías (se miden desde la punta derecha de la chapa).
+    if !es_rack() {
+        let punta = medio + diseno_completo().0 / 2.0 - 14.0 - 51.0;
+        for (texto, desde, ancho) in [("AC IN", 560.0, 34.0), ("POWER ON/OFF", 405.0, 52.0)] {
+            let x = punta - desde;
+            skin::imagen(ui.painter(), &sk.ficha, Rect::from_min_max(pos2(x - ancho / 2.0, y - 13.0), pos2(x + ancho / 2.0, y + 1.0)), Color32::WHITE);
+            ui.painter().text(pos2(x, y + 31.0), Align2::CENTER_CENTER, texto, skin::f_titulo(14.0), Color32::from_rgb(246, 232, 226));
+        }
     }
 
     // ── izquierda: volumen, modelo de órgano y Leslie ──
@@ -253,7 +383,7 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
         }
     }
     led_foto(ui, 96.0, 439.0, giro == RotaryChoice::Stop, 0);
-    led_foto(ui, 96.0, 520.0, giro == RotaryChoice::Fast, 0);
+    led_foto(ui, 96.0, 520.0, giro == RotaryChoice::Fast, 3);
     led_foto(ui, 96.0, 544.0, giro == RotaryChoice::Slow, 1);
 
     // ── órgano ──
@@ -302,8 +432,6 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
         let i = orden.iter().position(|m| *m == p.vib_mode.value()).unwrap_or(0);
         set_enum(setter, &p.vib_mode, orden[(i + 1) % 6]);
     }
-    // la flecha encendida de la foto se apaga y se enciende la del modo elegido
-    ui.painter().rect_filled(Rect::from_center_size(fp(614.0, 172.0), vec2(16.0, 18.0) * FOTO_K), 0.0, Color32::from_rgb(22, 22, 24));
     for (modo, lado, fila) in modos {
         if zona_foto(ui, &format!("vib{lado}{fila}"), 603.0 + 39.0 * lado as f32, 172.0 + 23.5 * fila as f32, 36.0, 22.0, "").clicked() {
             set_enum(setter, &p.vib_mode, modo);
@@ -313,9 +441,6 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
         if p.vib_mode.value() == modo {
             let tri = vec![fp(x + 7.0 * d, y), fp(x - 5.0 * d, y - 8.0), fp(x - 5.0 * d, y + 8.0)];
             ui.painter().add(egui::Shape::convex_polygon(tri, Color32::from_rgb(255, 60, 70), Stroke::NONE));
-        } else if fila == 0 && lado == 0 {
-            let tri = vec![fp(x + 7.0 * d, y), fp(x - 5.0 * d, y - 8.0), fp(x - 5.0 * d, y + 8.0)];
-            ui.painter().add(egui::Shape::convex_polygon(tri, Color32::from_gray(75), Stroke::NONE));
         }
     }
     if zona_foto(ui, "vib-on", 712.0, 209.0, 76.0, 38.0, "Vibrato / chorus ON / OFF").clicked() {
@@ -335,8 +460,8 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
         alternar(setter, &p.perc_on);
     }
     led_foto(ui, 790.0, 151.0, p.perc_soft.value(), 0);
-    led_foto(ui, 790.0, 174.0, p.perc_fast.value(), 0);
-    led_foto(ui, 864.0, 174.0, p.perc_third.value(), 0);
+    led_foto(ui, 790.0, 174.0, p.perc_fast.value(), 3);
+    led_foto(ui, 864.0, 174.0, p.perc_third.value(), 3);
     led_foto(ui, 971.0, 174.0, p.perc_on.value(), 0);
 
     // ── programa ──
@@ -374,15 +499,23 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
     }
     led_foto(ui, 1220.0, 140.0, opcion_split::habilitado() && p.kb_split.value() != SplitChoice::Off, 0);
     led_foto(ui, 1217.0, 210.0, false, 0);
-    knob_foto(ui, setter, &p.vel_sens, 1356.0, 163.0, 28.0, 0.0);
+    knob_valor(ui, ctx, setter, p, hub);
 
     // se tapa la pantalla dibujada en el render y va la nuestra, un poco más chica
     ui.painter().rect_filled(Rect::from_min_max(fp(1113.0, 232.0), fp(1394.0, 375.0)), 3.0, Color32::from_rgb(14, 15, 18));
     let pantalla = Rect::from_min_max(fp(1122.0, 236.0), fp(1385.0, 372.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(pantalla), |ui| display(ui, p, hub, setter, pantalla.width(), pantalla.height()));
-    if capa_abierta(ctx).is_none() && ui.rect_contains_pointer(pantalla) && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+    // El instrumento puede ir en una capa propia achicada, donde `rect_contains_pointer` no lo reconoce: se lleva
+    // el puntero a las coordenadas de la capa y se compara a mano.
+    let pos = ui.input(|i| i.pointer.interact_pos());
+    let capa = ui.ctx().layer_transform_from_global(ui.layer_id());
+    let encima = FOTO_SAL.with(|s| s.get()) != 2 && modo_grande(ctx).is_none() && pos.is_some_and(|q| {
+        let q = capa.map_or(q, |t| t * q);
+        pantalla.contains(q) && ui.clip_rect().contains(q)
+    });
+    if capa_abierta(ctx).is_none() && encima && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
         fijar_expandido(ctx, false);
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), 7_i32));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), FOCO_INICIO));
     }
 
     let secundarios = ["clic derecho: ajustes", "clic derecho: editar el sonido", "clic derecho: INIT", "clic derecho: presets"];
@@ -427,6 +560,9 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
     knob_foto(ui, setter, &p.strings_level, 1487.0, 189.0, 28.0, -35.0);
     canal_foto(ui, setter, p, Sample, (1563.0, 153.0), (1597.0, 191.0), (1488.0, 293.0), (1488.0, 412.0), (1458.0, 329.0));
     led_foto(ui, 1458.0, 353.0, false, 0);
+    for k in 0..3 {
+        numero_foto(ui, 1457.0 + 30.0 * k as f32, 500.0, k, false);
+    }
     // ATTACK y RELEASE actúan sobre lo que está sonando: biblioteca, synth o cuerdas propias
     let (atq, rel) = if p.sample_sf2.value() {
         (&p.ss_att, &p.ss_dr)
@@ -442,8 +578,13 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
     {
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), 4_i32));
     }
-    let r = ui.interact(Rect::from_center_size(fp(1595.0, 548.0), vec2(60.0, 60.0) * FOTO_K), egui::Id::new(("foto", FOTO_SAL.with(|s| s.get()), "s-select")), Sense::click_and_drag());
+    let r = ui.interact(Rect::from_center_size(fp(1595.0, 548.0), vec2(60.0, 60.0) * foto_k()), egui::Id::new(("foto", FOTO_SAL.with(|s| s.get()), "s-select")), Sense::click_and_drag());
     let (sonido, banco) = gesto_select(ui, &r);
+    if sonido != 0 || banco != 0 {
+        recordar_motor(ctx, Sample);
+    }
+    let pasos = girar_select(ui, r.id, sonido + banco);
+    girar_tapa(ui, 1595.0, 548.0, 27.0, (pasos as f32 * 24.0).to_radians());
     r.on_hover_text("SAMPLE SELECT: girar (arrastrar o rueda) pasa de sonido; clic pasa de banco (clic derecho: el anterior). Sin biblioteca, el clic recorre ENSEMBLE → SYNTH → CHOIR → ORCHESTRA. LIST abre la lista.");
     if !p.sample_sf2.value() && sonido == 0 && banco != 0 {
         let tipos = [StringsChoice::Ensemble, StringsChoice::Synth, StringsChoice::Choir, StringsChoice::Orchestra];
@@ -452,7 +593,7 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
     } else if sonido != 0 || banco != 0 {
         pasar_sonido(ctx, hub, Sample, sonido, banco);
     }
-    cartel_sonido(ui, Sample, fp(1543.0, 490.0), 205.0 * FOTO_K);
+    cartel_sonido(ui, Sample, fp(1543.0, 490.0), 205.0 * foto_k());
     let lista = zona_foto(ui, "s-list", 1594.0, 593.0, 46.0, 22.0, "LIST: biblioteca · clic derecho: sonido propio");
     if lista.clicked() {
         abrir_lista(ctx, setter, p, Sample);
@@ -491,7 +632,7 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
     if zona_foto(ui, "deep", 1845.0, 505.0, 80.0, 22.0, "DEEP").clicked() {
         alternar(setter, &p.fx2_deep);
     }
-    led_foto(ui, 1817.0, 505.0, p.fx2_deep.value(), 0);
+    led_foto(ui, 1817.0, 505.0, p.fx2_deep.value(), 3);
     fuente_foto(ui, setter, &p.fx2_on, &p.fx2_src, [1805.0, 1849.0, 1888.0], 1851.0);
 
     knob_foto(ui, setter, &p.drv_drive, 1978.0, 317.0, 27.0, 0.0);
@@ -507,7 +648,7 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
             alternar(setter, b);
         }
         if b.value() {
-            ui.painter().rect_stroke(Rect::from_center_size(fp(2007.0, y), vec2(48.0, 19.0) * FOTO_K), 3.0, Stroke::new(1.5_f32, Color32::from_rgb(255, 60, 70)), egui::StrokeKind::Outside);
+            ui.painter().rect_stroke(Rect::from_center_size(fp(2007.0, y), vec2(48.0, 19.0) * foto_k()), 3.0, Stroke::new(1.5_f32, Color32::from_rgb(255, 60, 70)), egui::StrokeKind::Outside);
         }
     }
     if zona_foto(ui, "amp-sig", 1975.0, 468.0, 72.0, 36.0, "Siguiente ampli").clicked() {
@@ -522,8 +663,9 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
     if zona_foto(ui, "feedback", 2126.0, 401.0, 70.0, 34.0, &format!("FEEDBACK: nivel {}", nivel + 1)).clicked() {
         set_f(setter, &p.delay_feedback, niveles[(nivel + 1) % 3]);
     }
-    led_foto(ui, 2096.0, 414.0, nivel != 1, 0);
-    led_foto(ui, 2096.0, 391.0, nivel != 0, 0);
+    for k in 0..3 {
+        numero_foto(ui, 2062.0, 384.0 + 20.0 * k as f32, k, nivel == k);
+    }
     let ahora = ui.input(|i| i.time);
     led_foto(ui, 2081.0, 445.0, (ahora % p.delay_time.value().max(0.05) as f64) < 0.09, 0);
     if zona_foto(ui, "tap", 2112.0, 482.0, 70.0, 34.0, "TEMPO TAP").clicked() {
@@ -545,7 +687,7 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
     if zona_foto(ui, "pingpong", 2105.0, 505.0, 90.0, 30.0, "PING PONG").clicked() {
         alternar(setter, &p.delay_pp);
     }
-    led_foto(ui, 2062.0, 492.0, p.delay_pp.value(), 0);
+    led_foto(ui, 2062.0, 492.0, p.delay_pp.value(), 3);
     fuente_foto(ui, setter, &p.delay_on, &p.delay_src, [2062.0, 2105.0, 2144.0], 2108.0);
 
     knob_foto(ui, setter, &p.rev_mix, 2236.0, 317.0, 27.0, 0.0);
@@ -562,7 +704,7 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
     if zona_foto(ui, "bright", 2232.0, 516.0, 90.0, 22.0, "BRIGHT").clicked() {
         alternar(setter, &p.rev_bright);
     }
-    led_foto(ui, 2203.0, 516.0, p.rev_bright.value(), 0);
+    led_foto(ui, 2203.0, 516.0, p.rev_bright.value(), 3);
     if zona_foto(ui, "rev-on", 2245.0, 573.0, 76.0, 36.0, "Reverb ON / OFF").clicked() {
         alternar(setter, &p.rev_on);
     }
@@ -601,7 +743,7 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
     if zona_foto(ui, "softrel", 2470.0, 417.0, 90.0, 22.0, "Long release").clicked() {
         alternar(setter, &p.pn_long_release);
     }
-    led_foto(ui, 2435.0, 417.0, p.pn_long_release.value(), 0);
+    led_foto(ui, 2435.0, 417.0, p.pn_long_release.value(), 3);
     if zona_foto(ui, "stringres", 2470.0, 440.0, 90.0, 22.0, "Resonancia de cuerdas ON / OFF").clicked() {
         set_f(setter, &p.pn_string_res, if p.pn_string_res.value() > 0.001 { 0.0 } else { 0.5 });
     }
@@ -612,18 +754,24 @@ fn vista_foto(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &
     if zona_foto(ui, "touch", 2358.0, 544.0, 72.0, 36.0, &format!("KBD TOUCH: nivel {}", nivel_t + 1)).clicked() {
         set_f(setter, &p.pn_touch, [0.2, 0.5, 0.8][(nivel_t + 1) % 3]);
     }
-    led_foto(ui, 2359.0, 507.0, nivel_t != 1, 0);
-    led_foto(ui, 2359.0, 485.0, nivel_t != 0, 0);
+    for k in 0..3 {
+        numero_foto(ui, 2329.0 + 30.0 * k as f32, 497.0, k, nivel_t == k);
+    }
     if zona_foto(ui, "piano-info", 2358.0, 438.0, 90.0, 22.0, "Editar el sonido del piano (decay, trémolo, filtro, efectos)").clicked() {
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), 5_i32));
     }
-    let r = ui.interact(Rect::from_center_size(fp(2467.0, 548.0), vec2(60.0, 60.0) * FOTO_K), egui::Id::new(("foto", FOTO_SAL.with(|s| s.get()), "p-select")), Sense::click_and_drag());
+    let r = ui.interact(Rect::from_center_size(fp(2467.0, 548.0), vec2(60.0, 60.0) * foto_k()), egui::Id::new(("foto", FOTO_SAL.with(|s| s.get()), "p-select")), Sense::click_and_drag());
     let (sonido, banco) = gesto_select(ui, &r);
+    if sonido != 0 || banco != 0 {
+        recordar_motor(ctx, Piano);
+    }
+    let pasos = girar_select(ui, r.id, sonido + banco);
+    girar_tapa(ui, 2467.0, 548.0, 27.0, (pasos as f32 * 24.0).to_radians());
     r.on_hover_text("PIANO SELECT: girar (arrastrar o rueda) pasa de sonido; clic pasa de banco (clic derecho: el anterior). LIST abre la lista.");
     if sonido != 0 || banco != 0 {
         pasar_sonido(ctx, hub, Piano, sonido, banco);
     }
-    cartel_sonido(ui, Piano, fp(2411.0, 490.0), 200.0 * FOTO_K);
+    cartel_sonido(ui, Piano, fp(2411.0, 490.0), 200.0 * foto_k());
     let lista = zona_foto(ui, "p-list", 2464.0, 593.0, 46.0, 22.0, "LIST: biblioteca · clic derecho: piano propio");
     if lista.clicked() {
         abrir_lista(ctx, setter, p, Piano);

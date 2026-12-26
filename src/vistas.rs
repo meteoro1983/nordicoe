@@ -1,7 +1,7 @@
 // Vistas adaptables: COMPLETO (con teclado), RACK (solo el panel) y MINI (panel al 50 % + pestaña lateral al 100 %),
 // con tamaño libre. Los controles de vista van en la esquina de la ventana. Se incluye dentro de `mod ui`.
 
-const ESC_MIN: f32 = 0.6;
+const ESC_MIN: f32 = 0.35;
 const ESC_MAX: f32 = 1.5;
 /// Ancho de los seis módulos en fila.
 const ANCHO_MODULOS: f32 = 1531.0 + FX_EXTRA;
@@ -26,10 +26,133 @@ const MODULOS_FOTO: [(f32, f32); 6] = [(60.0, 186.0), (190.0, 1028.0), (1095.0, 
 fn lugar_modulo(i: usize, x0: f32, y0: f32) -> Rect {
     if es_foto() {
         let (a, b) = MODULOS_FOTO[i];
-        Rect::from_min_size(pos2(x0 + (a - 60.0) * FOTO_K, y0), vec2((b - a) * FOTO_K, (613.0 - 99.0) * FOTO_K))
+        Rect::from_min_size(pos2(x0 + (corrido(a) - 60.0) * foto_k(), y0), vec2((b - a) * foto_k(), (613.0 - 99.0) * foto_k()))
     } else {
         Rect::from_min_size(pos2(x0 + MODULOS[i].1, y0), vec2(MODULOS[i].2, ALTO_PANEL))
     }
+}
+
+/// MINI abre reducido: fracción del ancho del monitor que ocupa (se achica y agranda aparte de COMPLETO).
+const ESC_MINI: f32 = 0.75;
+static ESCALA_MINI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+fn escala_mini() -> f32 {
+    let v = ESCALA_MINI.load(Ordering::Relaxed);
+    if v != u32::MAX {
+        return f32::from_bits(v);
+    }
+    let e = texto_vista().lines().find_map(|l| l.strip_prefix("mini_escala=")).and_then(|x| x.trim().parse::<f32>().ok()).unwrap_or(ESC_MINI).clamp(ESC_MIN, 1.0);
+    ESCALA_MINI.store(e.to_bits(), Ordering::Relaxed);
+    e
+}
+
+/// COMPLETO: cada tornillo de la chapa es de un módulo. Clic en el tornillo lo marca; clic en el módulo marcado lo agranda.
+static MARCADO: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static LUPA: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+/// Dónde está en el render el tornillo de cada módulo (mismo orden que `MODULOS`).
+const TORNILLOS: [f32; 6] = [63.5, 1016.0, 1263.0, 2512.0, 1978.0, 1481.0];
+
+/// Lupa con un «+» sobre el módulo resaltado: avisa que un clic lo agranda.
+fn lupita(p: &egui::Painter, c: egui::Pos2, r: f32) {
+    let amarillo = Color32::from_rgb(255, 214, 90);
+    p.circle_filled(c, r, Color32::from_black_alpha(200));
+    p.circle_stroke(c, r, Stroke::new(r * 0.07, amarillo));
+    let lente = c - vec2(r, r) * 0.12;
+    let trazo = Stroke::new(r * 0.13, amarillo);
+    p.circle_stroke(lente, r * 0.38, trazo);
+    p.line_segment([lente + vec2(r, r) * 0.28, c + vec2(r, r) * 0.48], Stroke::new(r * 0.2, amarillo));
+    p.line_segment([lente - vec2(r * 0.2, 0.0), lente + vec2(r * 0.2, 0.0)], trazo);
+    p.line_segment([lente - vec2(0.0, r * 0.2), lente + vec2(0.0, r * 0.2)], trazo);
+}
+
+fn lupa_abierta() -> Option<usize> {
+    let v = LUPA.load(Ordering::Relaxed);
+    (0..6).contains(&v).then_some(v as usize)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tornillos_y_lupa(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, keys: &Keys, hub: &Arc<hub::Hub>, ventana: Rect, desp: egui::Vec2, esc: f32, x0: f32, y0: f32) {
+    let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if let Some(m) = lupa_abierta() {
+        let frente = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("lupa-capa"));
+        ctx.set_transform_layer(frente, egui::emath::TSTransform::new(desp, esc));
+        let mut cerrar = escape && modo_grande(ctx).is_none();
+        ui.scope_builder(egui::UiBuilder::new().layer_id(frente).max_rect(ventana), |ui| {
+            ui.set_clip_rect(ventana);
+            ui.painter().rect_filled(ventana, 0.0, Color32::from_black_alpha(185));
+            let fuera = ui.interact(ventana, egui::Id::new("lupa-fuera"), Sense::click_and_drag());
+            // El módulo se dibuja entero a su tamaño grande (no se estira una imagen): la letra queda nítida.
+            FOTO_AUMENTO.with(|a| a.set(PANEL_K));
+            let chico = lugar_modulo(m, 0.0, 0.0);
+            let factor = ((ventana.height() - 36.0) / chico.height()).min((ventana.width() - 120.0) / chico.width());
+            FOTO_AUMENTO.with(|a| a.set(PANEL_K * factor));
+            let lugar = lugar_modulo(m, 0.0, 0.0);
+            let r = Rect::from_center_size(ventana.center(), lugar.size());
+            let fondo = r.expand(10.0);
+            sombra_suave(ui.painter(), fondo, 6.0, 18.0, 160);
+            rect_chapa(ui.painter(), fondo, 6.0);
+            ui.interact(fondo, egui::Id::new("lupa-fondo"), Sense::click_and_drag());
+            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+                ui.set_clip_rect(r);
+                vista_foto(ui, ctx, setter, p, keys, hub, r.left() - lugar.left(), r.top());
+                capas_foto(ui, setter, p, keys, hub);
+            });
+            FOTO_AUMENTO.with(|a| a.set(1.0));
+            let x = Rect::from_min_size(pos2(fondo.right() + 6.0, fondo.top()), vec2(30.0, 28.0) / esc.max(0.1));
+            cerrar |= boton_vista(ui, x, "X", false, "Volver al teclado (Esc o clic afuera)");
+            cerrar |= fuera.clicked() && modo_grande(ctx).is_none();
+            // Las listas de biblioteca van a la pantalla grande, igual que desde la pestaña de MINI.
+            let id = egui::Id::new("lupa-foco-antes");
+            let foco = foco_crudo(ctx);
+            let antes = ctx.data(|d| d.get_temp::<i32>(id)).unwrap_or(foco);
+            if foco != antes && (0..=3).contains(&foco) {
+                fijar_expandido(ctx, true);
+            }
+            ctx.data_mut(|d| d.insert_temp(id, foco));
+            pantalla_grande(ui, ctx, setter, p, hub, ventana);
+        });
+        if cerrar {
+            LUPA.store(-1, Ordering::Relaxed);
+        }
+        return;
+    }
+    ctx.data_mut(|d| d.remove_temp::<i32>(egui::Id::new("lupa-foco-antes")));
+    if !es_foto() || modo_grande(ctx).is_some() {
+        MARCADO.store(-1, Ordering::Relaxed);
+        return;
+    }
+    FOTO_AUMENTO.with(|a| a.set(PANEL_K));
+    FOTO_ORIGEN.with(|o| o.set((x0 - 60.0 * foto_k(), y0 - 99.0 * foto_k())));
+    let mut marcado = MARCADO.load(Ordering::Relaxed);
+    let mut usado = false;
+    for (i, x) in TORNILLOS.into_iter().enumerate() {
+        let r = Rect::from_center_size(fp(x, 80.0), vec2(52.0, 40.0) * foto_k());
+        let resp = ui.interact(r, egui::Id::new(("tornillo", i)), Sense::click());
+        if resp.hovered() || marcado == i as i32 {
+            ui.painter().circle_stroke(fp(x, 80.0), 17.0 * foto_k(), Stroke::new(3.0_f32, Color32::from_rgb(255, 214, 90)));
+        }
+        if resp.on_hover_text(format!("{}: clic para marcar el módulo", MODULOS[i].0)).clicked() {
+            marcado = if marcado == i as i32 { -1 } else { i as i32 };
+            usado = true;
+        }
+    }
+    if let Ok(i) = usize::try_from(marcado) {
+        let r = lugar_modulo(i, x0, y0);
+        ui.painter().rect_stroke(r.shrink(2.0), 8.0, Stroke::new(5.0_f32, Color32::from_rgb(255, 214, 90)), egui::StrokeKind::Inside);
+        lupita(ui.painter(), r.center(), 70.0 * foto_k());
+        let resp = ui.interact(r, egui::Id::new(("lupa-zona", i)), Sense::click_and_drag());
+        if resp.on_hover_text(format!("{}: clic para agrandarlo", MODULOS[i].0)).clicked() {
+            LUPA.store(i as i32, Ordering::Relaxed);
+            marcado = -1;
+            usado = true;
+        }
+    }
+    // Un clic en cualquier otro lado, o Esc, saca la marca.
+    if !usado && (escape || ui.input(|i| i.pointer.primary_clicked())) {
+        marcado = -1;
+    }
+    MARCADO.store(marcado, Ordering::Relaxed);
+    FOTO_AUMENTO.with(|a| a.set(1.0));
 }
 
 /// Módulo abierto en la pestaña de MINI (-1 = ninguno) y si la pantalla ampliada está abierta.
@@ -106,6 +229,9 @@ fn vista_compacta(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, 
             if sel || resp.hovered() {
                 ui.painter().rect_stroke(r.shrink(2.0), 8.0, Stroke::new(5.0_f32, Color32::from_rgb(255, 214, 90)), egui::StrokeKind::Inside);
             }
+            if resp.hovered() && !sel {
+                lupita(ui.painter(), r.center(), 52.0);
+            }
             if resp.on_hover_text(format!("{nombre}: clic para manejarlo al 100 % en la pestaña (otro clic la cierra)")).clicked() {
                 elegido = Some(if sel { -1 } else { i as i32 });
             }
@@ -121,7 +247,7 @@ fn vista_compacta(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, 
     }
     ctx.data_mut(|d| d.insert_temp(id_foco_antes, foco));
     if abierto.is_none() {
-        ui.painter().text(pos2(12.0, FRANJA / 2.0), Align2::LEFT_CENTER, "NORDICOe  ·  clic en un módulo para manejarlo", skin::f_cond(11.0), SERIGRAFIA);
+        ui.painter().text(pos2(12.0, FRANJA / 2.0), Align2::LEFT_CENTER, "NORDICOe  ·  clic en un módulo para manejarlo", skin::f_cond(13.0 / esc.max(0.1)), SERIGRAFIA);
     }
 
     // La pestaña y la pantalla ampliada van por delante de la capa chica, al 100 %.
@@ -168,55 +294,56 @@ fn boton_vista(ui: &mut egui::Ui, r: Rect, texto: &str, activo: bool, ayuda: &st
     let resp = ui.interact(r, egui::Id::new(("vista-boton", texto)), Sense::click());
     let fondo = if activo { Color32::from_rgb(232, 228, 220) } else if resp.hovered() { Color32::from_rgb(70, 70, 74) } else { Color32::from_rgb(28, 28, 30) };
     ui.painter().rect_filled(r, 3.0, fondo);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, texto, skin::f_cond(11.0), if activo { TINTA_OSCURA } else { Color32::from_gray(220) });
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, texto, skin::f_cond(r.height() * 0.7), if activo { TINTA_OSCURA } else { Color32::from_gray(220) });
     resp.on_hover_text(ayuda).clicked()
 }
 
 /// La escala que de verdad tiene la ventana: la elegida, recortada a lo que entra en el monitor.
 fn ventana_real() -> f32 {
-    ventana().0 as f32 / diseno().0
+    match pantalla::tamano() {
+        Some((pw, _)) if es_mini() => ventana().0 as f32 / pw,
+        _ => ventana().0 as f32 / diseno().0,
+    }
 }
 
 /// Controles de vista en las esquinas de la ventana: modo y tamaño arriba a la derecha; agarre de tamaño abajo a la derecha.
 fn controles_vista(ui: &mut egui::Ui, ventana: Rect, esc: f32) {
-    let (rack, mini, foto) = (es_rack(), es_mini(), es_foto());
-    let y = ventana.top() + 4.0;
-    let mut x = ventana.right() - 6.0;
+    let (rack, mini) = (es_rack(), es_mini());
+    // Medidas en píxeles de pantalla: los botones no se achican junto con la ventana.
+    let px = 1.0 / esc.max(0.1);
+    let y = ventana.top() + 2.0 * px;
+    let mut x = ventana.right() - 6.0 * px;
     let mut caja = |w: f32| {
-        x -= w;
-        let r = Rect::from_min_size(pos2(x, y), vec2(w, 16.0));
-        x -= 3.0;
+        x -= w * px;
+        let r = Rect::from_min_size(pos2(x, y), vec2(w, 20.0) * px);
+        x -= 4.0 * px;
         r
     };
-    let mas = caja(18.0);
-    let pct = caja(40.0);
-    let menos = caja(18.0);
-    let rf = caja(40.0);
-    let rm = caja(40.0);
-    let rr = caja(40.0);
-    let rc = caja(62.0);
-    let escala = escala_elegida();
+    let mas = caja(26.0);
+    let pct = caja(50.0);
+    let menos = caja(26.0);
+    let rm = caja(52.0);
+    let rr = caja(52.0);
+    let rc = caja(86.0);
+    let escala = if mini { escala_mini() } else { escala_elegida() };
     if boton_vista(ui, mas, "+", false, "Agrandar un 10 %") {
         fijar_escala(escala + 0.1);
     }
     if boton_vista(ui, menos, "−", false, "Achicar un 10 %") {
-        fijar_escala(escala - 0.1);
+        fijar_escala(escala.min(ventana_real()) - 0.1);
     }
-    if boton_vista(ui, pct, &format!("{:.0}%", ventana_real() * 100.0), false, "Tamaño real en pantalla (nunca pasa el de tu monitor). Clic: volver al 100 %. También podés arrastrar la esquina de abajo a la derecha.") {
-        fijar_escala(1.0);
-    }
-    if cfg!(feature = "vista_foto") && boton_vista(ui, rf, "FOTO", foto, "Panel fotorrealista (vistas completa y rack)") {
-        fijar_modo(rack, mini, !foto);
+    if boton_vista(ui, pct, &format!("{:.0}%", ventana_real() * 100.0), false, "Tamaño real en pantalla (nunca pasa el de tu monitor). Clic: volver al tamaño de fábrica. También podés arrastrar la esquina de abajo a la derecha.") {
+        fijar_escala(if mini { ESC_MINI } else { 1.0 });
     }
     if boton_vista(ui, rc, "COMPLETO", !rack && !mini, "Panel y teclado de 73 teclas") {
-        fijar_modo(false, false, foto);
+        fijar_modo(false, false);
     }
     if boton_vista(ui, rr, "RACK", rack && !mini, "Solo el panel, para tenerlo abierto en el DAW") {
-        fijar_modo(true, false, foto);
+        fijar_modo(true, false);
     }
-    if boton_vista(ui, rm, "MINI", mini, "El instrumento entero al 50 %: clic en un módulo y se maneja al 100 % en una pestaña lateral") {
+    if boton_vista(ui, rm, "MINI", mini, "El instrumento entero reducido: clic en un módulo y se maneja en una pestaña lateral") {
         MINI_ABIERTO.store(-1, Ordering::Relaxed);
-        fijar_modo(false, true, foto);
+        fijar_modo(false, true);
     }
 
     // Agarre de la esquina: se arrastra y al soltar la ventana toma ese tamaño.

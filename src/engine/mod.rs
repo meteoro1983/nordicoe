@@ -20,6 +20,8 @@ pub mod epiano;
 pub mod fx;
 pub mod modfx;
 pub mod moldeador;
+pub mod npno;
+pub mod nsmp;
 pub mod organ;
 pub mod piano;
 pub mod sampler;

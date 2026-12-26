@@ -5,8 +5,8 @@ pub const PRIMERA: u8 = 24;
 pub const ULTIMA: u8 = 96;
 /// Alto de las teclas negras como fracción del alto de la imagen.
 pub const ALTO_NEGRA: f32 = 0.6664;
-/// Alto / ancho natural de la imagen.
-pub const PROPORCION: f32 = 0.14908;
+/// Alto / ancho en pantalla: el del Electro 73 (la imagen natural es 0,149; se achata un 12 %).
+pub const PROPORCION: f32 = 0.131;
 /// Separaciones entre teclas blancas (incluye los dos extremos).
 pub const BLANCAS: [f32; 44] = [
     0.00000, 0.02326, 0.04651, 0.06977, 0.09302, 0.11628,

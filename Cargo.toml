@@ -18,5 +18,3 @@ png = "0.18.1"
 [features]
 # Compila además el plugin VST3; ese binario queda bajo GPLv3.
 vst3 = ["nih_plug/vst3"]
-# La vista FOTO y el importador no forman parte de esta versión.
-vista_foto = []

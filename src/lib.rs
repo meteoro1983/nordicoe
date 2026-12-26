@@ -1,6 +1,8 @@
 //! NORDICOe — adaptador CLAP (nih-plug). La lógica musical vive en `engine`; la interfaz,
 //! inspirada en la disposición de un Nord Electro, en `ui`.
 
+#[cfg(windows)]
+mod captura;
 mod engine;
 mod hub;
 mod opcion_split;
@@ -138,7 +140,8 @@ enum StringsChoice {
 /// del teclado en pantalla están apretadas (con velocidad) y el audio escribe qué notas suenan.
 pub struct Keys {
     vel: Vec<AtomicU8>,
-    lit: Vec<AtomicBool>,
+    /// Fuerza (0 = suelta) con la que se ve apretada cada tecla.
+    lit: Vec<AtomicU8>,
     /// El Leslie está en (o yendo a) rápido: lo cambia la rueda de modulación, así que la
     /// interfaz lo lee del audio para mostrarlo.
     fast: AtomicBool,
@@ -155,7 +158,7 @@ impl Keys {
             auto_gain_cdb: std::sync::atomic::AtomicI32::new(0),
             panic: AtomicBool::new(false),
             vel: (0..128).map(|_| AtomicU8::new(0)).collect(),
-            lit: (0..128).map(|_| AtomicBool::new(false)).collect(),
+            lit: (0..128).map(|_| AtomicU8::new(0)).collect(),
         }
     }
 }
@@ -214,6 +217,8 @@ struct NordicoeParams {
     ss_att: FloatParam,
     #[id = "ss_dr"]
     ss_dr: FloatParam,
+    #[id = "ss_skip"]
+    ss_skip: BoolParam,
     /// Biblioteca elegida en cada motor («ruta|sonido»), para que la sesión del DAW la recuerde.
     #[persist = "lib-organ"]
     lib_organ: Arc<Mutex<String>>,
@@ -703,6 +708,7 @@ impl Default for NordicoeParams {
             sample_sf2: BoolParam::new("Sample: usar biblioteca", false),
             ss_dyn: IntParam::new("Sample: dynamics", 3, IntRange::Linear { min: 0, max: 3 }),
             ss_fvel: BoolParam::new("Sample: filter vel", false),
+            ss_skip: BoolParam::new("Sample: sin ataque", false),
             ss_att: unit_param("Sample: attack", 0.0),
             // 0,5 (las 12 en punto) = sustain; a la izquierda decae, a la derecha alarga la caída al soltar.
             ss_dr: unit_param("Sample: decay/release", 0.5),
@@ -942,6 +948,7 @@ impl NordicoeParams {
                 filtro_vel: self.ss_fvel.value(),
                 ataque: self.vf(&self.ss_att),
                 decay_release: self.vf(&self.ss_dr),
+                sin_ataque: self.ss_skip.value(),
             },
             piano_sel: match self.piano_sel.value() {
                 PianoChoice::EPiano => PianoSel::EPiano,
@@ -1245,7 +1252,7 @@ impl Plugin for Nordicoe {
         self.last_keys = [0; 128];
         for (v, l) in self.keys.vel.iter().zip(&self.keys.lit) {
             v.store(0, Ordering::Relaxed);
-            l.store(false, Ordering::Relaxed);
+            l.store(0, Ordering::Relaxed);
         }
     }
 
@@ -1292,10 +1299,10 @@ impl Plugin for Nordicoe {
             if v != self.last_keys[n] {
                 if v > 0 {
                     self.engine.note_on(n as u8, v as f32 / 127.0);
-                    self.keys.lit[n].store(true, Ordering::Relaxed);
+                    self.keys.lit[n].store(v, Ordering::Relaxed);
                 } else {
                     self.engine.note_off(n as u8);
-                    self.keys.lit[n].store(false, Ordering::Relaxed);
+                    self.keys.lit[n].store(0, Ordering::Relaxed);
                 }
                 self.last_keys[n] = v;
             }
@@ -1339,11 +1346,11 @@ impl Plugin for Nordicoe {
                     NoteEvent::NoteOn { note, velocity, .. } if velocity > 0.0 => {
                         let vel = engine::velocity_curve(velocity, self.params.vel_sens.value());
                         self.engine.note_on(note, vel);
-                        self.keys.lit[note as usize & 0x7F].store(true, Ordering::Relaxed);
+                        self.keys.lit[note as usize & 0x7F].store((velocity * 127.0).ceil() as u8, Ordering::Relaxed);
                     }
                     NoteEvent::NoteOn { note, .. } | NoteEvent::NoteOff { note, .. } => {
                         self.engine.note_off(note);
-                        self.keys.lit[note as usize & 0x7F].store(false, Ordering::Relaxed);
+                        self.keys.lit[note as usize & 0x7F].store(0, Ordering::Relaxed);
                     }
                     NoteEvent::MidiCC { cc, value, .. } => {
                         self.params.apr.recibir(cc, value);
@@ -1457,7 +1464,7 @@ mod ui {
     include!("bancos.rs");
     include!("vistas.rs");
     include!("split_y_perillas.rs");
-        use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke};
+    use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke};
 
     const BODY: Color32 = Color32::from_rgb(168, 26, 32);
     const BODY_DARK: Color32 = Color32::from_rgb(120, 16, 22);
@@ -1598,7 +1605,7 @@ mod ui {
         fn ids(self) -> &'static [&'static str] {
             match self {
                 PanelUser::Piano => &["piano_sel", "ep_kind", "pn_bright", "pn_sustain", "pn_stringres", "pn_longrel", "pn_touch", "ep_trem_d", "ep_trem_r", "piano_sf2", "pn_capa_a", "pn_capa_b", "pn_capa_c", "mp_cut", "mp_reso", "mp_drive", "mp_trem", "mp_tvel", "mp_pan", "mp_coro", "mp_eqlo", "mp_eqhi"],
-                PanelUser::Sample => &["strings_sel", "sy_wave", "sy_ctrl", "sy_coarse", "sy_fine", "sy_oatt", "sy_odec", "sy_orel", "sy_oamt", "sy_opitch", "sy_ftype", "sy_cutoff", "sy_reso", "sy_track", "sy_drive", "sy_famt", "sy_fatt", "sy_fdec", "sy_frel", "sy_fvel", "sy_aatt", "sy_adec", "sy_arel", "sy_avel", "sy_lfot", "sy_lfos", "sy_lfor", "sy_lfoa", "sy_vibm", "sy_vibr", "sy_viba", "sy_glide", "sy_mono", "sy_uni", "sy_arp", "sy_arpd", "sy_arpr", "sy_bpm", "st_attack", "st_release", "st_bright", "st_ens", "st_reg16", "st_reg8", "st_reg4", "st_reso", "st_feg", "st_vfilt", "st_vibd", "st_vibr", "st_vibt", "st_noise", "st_detune", "st_eqlo", "st_eqhi", "sample_sf2", "sm_capa_a", "sm_capa_b", "sm_capa_c", "ss_dyn", "ss_fvel", "ss_att", "ss_dr", "ms_cut", "ms_reso", "ms_drive", "ms_trem", "ms_tvel", "ms_pan", "ms_coro", "ms_eqlo", "ms_eqhi"],
+                PanelUser::Sample => &["strings_sel", "sy_wave", "sy_ctrl", "sy_coarse", "sy_fine", "sy_oatt", "sy_odec", "sy_orel", "sy_oamt", "sy_opitch", "sy_ftype", "sy_cutoff", "sy_reso", "sy_track", "sy_drive", "sy_famt", "sy_fatt", "sy_fdec", "sy_frel", "sy_fvel", "sy_aatt", "sy_adec", "sy_arel", "sy_avel", "sy_lfot", "sy_lfos", "sy_lfor", "sy_lfoa", "sy_vibm", "sy_vibr", "sy_viba", "sy_glide", "sy_mono", "sy_uni", "sy_arp", "sy_arpd", "sy_arpr", "sy_bpm", "st_attack", "st_release", "st_bright", "st_ens", "st_reg16", "st_reg8", "st_reg4", "st_reso", "st_feg", "st_vfilt", "st_vibd", "st_vibr", "st_vibt", "st_noise", "st_detune", "st_eqlo", "st_eqhi", "sample_sf2", "sm_capa_a", "sm_capa_b", "sm_capa_c", "ss_dyn", "ss_fvel", "ss_att", "ss_dr", "ss_skip", "ms_cut", "ms_reso", "ms_drive", "ms_trem", "ms_tvel", "ms_pan", "ms_coro", "ms_eqlo", "ms_eqhi"],
             }
         }
         fn motor(self) -> engine::MotorSel {
@@ -1983,14 +1990,19 @@ mod ui {
         archivo_vista().and_then(|r| std::fs::read_to_string(r).ok()).unwrap_or_default()
     }
 
-    /// Bit 0 = RACK, bit 1 = MINI, bit 2 = panel FOTO.
+    /// Abierto suelto (con el cargador `clap-runner`, no dentro de un DAW).
+    fn es_standalone() -> bool {
+        std::env::current_exe().ok().and_then(|r| r.file_stem().map(|n| n.eq_ignore_ascii_case("clap-runner"))).unwrap_or(false)
+    }
+
+    /// Bit 0 = RACK, bit 1 = MINI. Suelto abre siempre en COMPLETO; en un DAW, como quedó.
     fn vista_bits() -> u32 {
         let v = VISTA.load(Ordering::Relaxed);
         if v != u32::MAX {
             return v;
         }
-        let t = texto_vista();
-        let leido = (t.contains("rack=1") as u32) | ((t.contains("mini=1") as u32) << 1) | ((t.contains("foto=1") as u32) << 2);
+        let t = if es_standalone() { String::new() } else { texto_vista() };
+        let leido = (t.contains("rack=1") as u32) | ((t.contains("mini=1") as u32) << 1);
         VISTA.store(leido, Ordering::Relaxed);
         leido
     }
@@ -2003,8 +2015,9 @@ mod ui {
         vista_bits() & 2 != 0
     }
 
-    pub fn es_foto() -> bool {
-        cfg!(feature = "vista_foto") && vista_bits() & 4 != 0
+    /// El panel de los renders («panel real») es el aspecto del programa; el dibujado fue la beta.
+    pub const fn es_foto() -> bool {
+        true
     }
 
     pub fn escala_elegida() -> f32 {
@@ -2021,24 +2034,34 @@ mod ui {
     fn guardar_vista() {
         if let Some(r) = archivo_vista() {
             let _ = std::fs::create_dir_all(r.parent().unwrap_or(std::path::Path::new(".")));
-            let _ = std::fs::write(r, format!("rack={}\nmini={}\nfoto={}\nescala={:.2}\n", es_rack() as u8, es_mini() as u8, es_foto() as u8, escala_elegida()));
+            // Suelto no pisa la vista que recuerda el DAW: solo guarda la escala.
+            let [rack, mini] = if es_standalone() {
+                let t = texto_vista();
+                [t.contains("rack=1"), t.contains("mini=1")]
+            } else {
+                [es_rack(), es_mini()]
+            };
+            let _ = std::fs::write(r, format!("rack={}\nmini={}\nescala={:.2}\nmini_escala={:.2}\n", rack as u8, mini as u8, escala_elegida(), escala_mini()));
         }
     }
 
-    fn fijar_modo(rack: bool, mini: bool, foto: bool) {
-        VISTA.store((rack as u32) | ((mini as u32) << 1) | ((foto as u32) << 2), Ordering::Relaxed);
+    fn fijar_modo(rack: bool, mini: bool) {
+        VISTA.store((rack as u32) | ((mini as u32) << 1), Ordering::Relaxed);
+        MARCADO.store(-1, Ordering::Relaxed);
+        LUPA.store(-1, Ordering::Relaxed);
         guardar_vista();
     }
 
     fn fijar_escala(e: f32) {
-        let e = (e.clamp(ESC_MIN, ESC_MAX) * 100.0).round() / 100.0;
-        ESCALA_VISTA.store(e.to_bits(), Ordering::Relaxed);
+        let tope = if es_mini() { 1.0 } else { ESC_MAX };
+        let e = (e.clamp(ESC_MIN, tope) * 100.0).round() / 100.0;
+        if es_mini() { &ESCALA_MINI } else { &ESCALA_VISTA }.store(e.to_bits(), Ordering::Relaxed);
         guardar_vista();
     }
 
     fn diseno_completo() -> (f32, f32) {
-        let alto = 749.0;
-        (1888.0 + FX_EXTRA + 2.0 * (TAPA - 40.0), alto)
+        let alto = CUERPO_ALTO + 74.0; // arriba queda lugar para los botones de vista
+        (CUERPO_ANCHO + 28.0, alto)
     }
 
     /// Tamaño del diseño (en unidades del diseño) según el modo: completo con teclado de 73 teclas y costados rojos, o solo panel (rack).
@@ -2052,7 +2075,10 @@ mod ui {
         // Nunca más grande que la pantalla (con margen para la barra de título y la de tareas).
         let mut z = escala_elegida();
         if let Some((pw, ph)) = pantalla::tamano() {
-            z = z.min(pw * 0.97 / d.0).min(ph * 0.86 / d.1);
+            // COMPLETO puede llegar de borde a borde del monitor (cuanto más ancho, más se lee); el resto deja margen.
+            let ancho = if es_rack() || es_mini() { 0.97 } else { 1.0 };
+            z = if es_mini() { pw * escala_mini() / d.0 } else { z.min(pw * ancho / d.0) };
+            z = z.min(ph * 0.86 / d.1);
         }
         ((d.0 * z) as u32, (d.1 * z) as u32)
     }
@@ -2082,7 +2108,17 @@ mod ui {
     /// Alto de la zona de paneles.
     const ALTO_PANEL: f32 = 335.0;
     /// Ancho de los laterales de madera en el modo completo (la proporción de la pieza).
-    const TAPA: f32 = 44.0;
+    const TAPA: f32 = 50.0; // la cara de afuera de la madera
+    /// Cuánto se ensancha el costado junto a las teclas, para que las de las puntas no toquen afuera.
+    const CACHETE: f32 = 25.0;
+    /// Medidas del mueble en el modo completo, tomadas de la foto de arriba de un Electro 73: ancho / alto = 3,68,
+    /// la chapa mide 1,12 veces el largo visible de las teclas y los controles ocupan la mitad del ancho.
+    const CUERPO_ANCHO: f32 = 3234.0;
+    const CUERPO_ALTO: f32 = 879.0;
+    /// Del borde izquierdo del mueble a los controles, del borde de arriba a los módulos y de estos a las teclas.
+    const CONTROLES_X: f32 = 774.0;
+    const CONTROLES_Y: f32 = 50.0;
+    const BAJO_CONTROLES: f32 = 67.0;
     /// Ancho que se le suma al panel de EFFECTS para que entren las cinco columnas del Nord.
     const FX_EXTRA: f32 = 50.0;
 
@@ -2103,6 +2139,21 @@ mod ui {
         }
         cruceta(ctx, p, hub);
         cargar_pedidos(ctx, setter, p, hub);
+        #[cfg(windows)]
+        {
+            let id = egui::Id::new("nordicoe-captura-aviso");
+            let ahora = ctx.input(|i| i.time);
+            if let Some(nombre) = crate::captura::revisar_f12() {
+                ctx.data_mut(|d| d.insert_temp(id, (nombre, ahora)));
+            }
+            // el aviso aparece después de la foto, así no sale en ella
+            if let Some((nombre, t)) = ctx.data(|d| d.get_temp::<(String, f64)>(id)).filter(|(_, t)| ahora > *t && ahora - *t < 2.5) {
+                let _ = t;
+                egui::Area::new(id).order(egui::Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, 8.0)).show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(format!("Captura guardada en el Escritorio: {nombre}")));
+                });
+            }
+        }
         lib_fx_por_biblioteca(ctx, setter, p, hub);
         ctx.style_mut(|st| st.interaction.tooltip_delay = 0.15);
         let ctx_t = ctx.input(|i| i.time);
@@ -2129,7 +2180,7 @@ mod ui {
                 } else if v == "split" {
                     poner_split(setter, p, SplitChoice::C4);
                 } else if v == "rack" {
-                    fijar_modo(true, false, false);
+                    fijar_modo(true, false);
                 } else if v == "bancos" {
                     ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), FOCO_BANCOS));
                 } else if let Ok(n) = v.parse::<i32>() {
@@ -2184,7 +2235,11 @@ mod ui {
             }
             let (cuerpo, x0, y0) = instrumento(ui, ctx, setter, p, keys, hub, ventana, None);
             let rack = false;
-            pantalla_grande(ui, ctx, setter, p, hub, ventana);
+            // Con un módulo agrandado, la pantalla grande se dibuja en su capa (si no, quedaría tapada).
+            if lupa_abierta().is_none() {
+                pantalla_grande(ui, ctx, setter, p, hub, ventana);
+            }
+            tornillos_y_lupa(ui, ctx, setter, p, keys, hub, ventana, desp, esc, x0, y0);
             pantalla_de_inicio(ui, ctx, hub, ventana, cuerpo, x0, y0, rack, ahora - t0);
             controles_vista(ui, ventana, esc);
             if std::env::var_os("NORDICOE_DEBUG").is_some() {
@@ -2198,11 +2253,14 @@ mod ui {
     /// cuando se dibuja al 50 % para la vista MINI. Devuelve el cuerpo y el origen de los módulos.
     #[allow(clippy::too_many_arguments)]
     fn instrumento(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, keys: &Keys, hub: &Arc<hub::Hub>, ventana: Rect, mini: Option<Option<usize>>) -> (Rect, f32, f32) {
-            let cuerpo = Rect::from_min_max(ventana.min + vec2(14.0, 34.0), ventana.max - vec2(14.0, 14.0));
+            let cuerpo = Rect::from_min_max(ventana.min + vec2(14.0, 60.0), ventana.max - vec2(14.0, 14.0));
+            // La media luna cuelga por debajo: la ventana crece, el mueble no.
             let rack = false;
             // Modo completo: costados rojos a los dos lados del panel (más a la derecha, donde va el logo); rack: solo las orejas.
-            let x0 = cuerpo.left() + if rack { 48.0 } else { TAPA + 70.0 };
-            let y0 = cuerpo.top() + 44.0;
+            // El panel crece alrededor de su centro; en MINI queda como en el real (ahí se elige el módulo por su lugar).
+            let aumento = if mini.is_none() { PANEL_K } else { 1.0 };
+            let x0 = cuerpo.left() + if rack { 48.0 } else { CONTROLES_X - (1531.0 + FX_EXTRA) * (aumento - 1.0) / 2.0 };
+            let y0 = cuerpo.top() + CONTROLES_Y;
             dibujar_cuerpo(ui, ctx, cuerpo, x0, y0, rack, true);
             if !es_foto() {
                 conectores(ui, x0 + 130.0, y0 - 17.0);
@@ -2210,12 +2268,16 @@ mod ui {
 
             // MINI usa el mismo skin que la vista completa: la foto si está elegida, si no los módulos dibujados.
             if es_foto() {
-                FOTO_SAL.with(|s| s.set(mini.is_some() as u8));
+                // 1 = base de MINI, 2 = base tapada por un módulo agrandado: no comparte controles con el de adelante.
+                let tapado = mini.is_none() && lupa_abierta().is_some();
+                FOTO_SAL.with(|s| s.set(if mini.is_some() { 1 } else if tapado { 2 } else { 0 }));
+                FOTO_AUMENTO.with(|a| a.set(aumento));
                 vista_foto(ui, ctx, setter, p, keys, hub, x0, y0);
                 FOTO_SAL.with(|s| s.set(0));
-                if mini.is_none() {
+                if mini.is_none() && !tapado {
                     capas_foto(ui, setter, p, keys, hub);
                 }
+                FOTO_AUMENTO.with(|a| a.set(1.0));
             } else {
                 for (i, (_, x, w)) in MODULOS.into_iter().enumerate() {
                     if mini.flatten() != Some(i) {
@@ -2230,55 +2292,103 @@ mod ui {
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, if r.width() < 140.0 { "▶" } else { MODULOS[a].0 }, skin::f_marca(26.0), SERIGRAFIA);
             }
 
-            // Créditos de las bibliotecas cargadas bajo el panel.
             let fondo_paneles = y0 + ALTO_PANEL;
-            let kw = cuerpo.width() - 2.0 * if rack { 54.0 } else { TAPA + 1.0 };
-            let kb_abajo = fondo_paneles + 36.0 + kw * teclado73::PROPORCION;
-            let franja = Rect::from_min_max(pos2(cuerpo.center().x - kw / 2.0 + 24.0, kb_abajo + 1.0), pos2(cuerpo.center().x + kw / 2.0 - 24.0, cuerpo.bottom() - 1.0));
-            if !rack {
-                // Listón negro bajo las teclas, entre las tapas, como en el Nord.
-                let liston = Rect::from_min_max(pos2(cuerpo.left() + TAPA - 2.0, kb_abajo), pos2(cuerpo.right() - TAPA + 2.0, cuerpo.bottom()));
-                ui.painter().rect_filled(liston, 0.0, Color32::from_rgb(11, 11, 12));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(franja), |ui| creditos(ui, hub));
-            } else {
-                let franja = Rect::from_min_max(pos2(x0 + 112.0, fondo_paneles + 9.0), pos2(x0 + 1300.0, fondo_paneles + 25.0));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(franja), |ui| creditos(ui, hub));
+            if rack {
+                creditos(ui, hub, pos2(x0 + 706.0, fondo_paneles + 25.0), 10.0);
             }
             // Logo: en el rojo de la derecha (como «electro 6» en el Nord); en rack, abajo a la derecha.
             if rack {
                 logo(ui, pos2(x0 + 1531.0 + FX_EXTRA - 55.0, fondo_paneles + 16.0), 110.0, Color32::from_rgb(236, 222, 218));
             } else {
-                let libre = Rect::from_min_max(pos2(x0 + 1531.0 + FX_EXTRA + 16.0, y0), pos2(cuerpo.right() - TAPA - 8.0, y0 + ALTO_PANEL));
-                let ancho = (libre.width() - 10.0).min(190.0);
-                logo(ui, pos2(libre.center().x, y0 + ALTO_PANEL * 0.58), ancho, Color32::from_rgb(240, 226, 222));
-                let y = y0 + ALTO_PANEL * 0.58 + ancho * 0.07 + 14.0;
-                ui.painter().line_segment([pos2(libre.center().x - ancho / 2.0, y), pos2(libre.center().x + ancho / 2.0, y)], Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(240, 226, 222, 160)));
+                let libre = Rect::from_min_max(pos2(x0 + (1531.0 + FX_EXTRA) * aumento + 16.0, y0), pos2(cuerpo.right() - TAPA - 8.0, y0 + ALTO_PANEL));
+                let ancho = (libre.width() - 10.0).min(330.0);
+                let claro = Color32::from_rgb(240, 226, 222);
+                let cy = y0 + ALTO_PANEL * 0.80;
+                logo(ui, pos2(libre.center().x, cy), ancho, claro);
+                let y = cy + ancho * 0.07 + 12.0;
+                ui.painter().line_segment([pos2(libre.center().x - ancho / 2.0, y), pos2(libre.center().x + ancho / 2.0, y)], Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(240, 226, 222, 170)));
+                let sk = skin::obtener(ctx);
+                let w = ancho * 0.56;
+                let h = w * sk.electric.size().y / sk.electric.size().x;
+                skin::imagen(ui.painter(), &sk.electric, Rect::from_min_size(pos2(libre.center().x + ancho / 2.0 - w, y + 8.0), vec2(w, h)), claro);
             }
 
             // Teclado de 73 teclas (no se dibuja en el modo rack).
             if !rack {
-                let kw = cuerpo.width() - 2.0 * if rack { 54.0 } else { TAPA + 1.0 };
-                let kb = Rect::from_min_size(pos2(cuerpo.center().x - kw / 2.0, fondo_paneles + 36.0), vec2(kw, kw * teclado73::PROPORCION));
+                let kw = cuerpo.width() - 2.0 * if rack { 54.0 } else { TAPA + CACHETE };
+                let kb = Rect::from_min_size(pos2(cuerpo.center().x - kw / 2.0, fondo_paneles + BAJO_CONTROLES), vec2(kw, kw * teclado73::PROPORCION));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(kb), |ui| keyboard(ui, keys));
                 marca_split(ui, p, kb);
-                canto_chapa(ui.painter(), cuerpo.left() + TAPA - 2.0, cuerpo.right() - TAPA + 2.0, kb.top());
+                dibujar_costados(ui, cuerpo, kb.top(), false);
+                canto_chapa(ui, cuerpo.left() + TAPA - 4.0, cuerpo.right() - TAPA + 4.0, kb);
+                dibujar_costados(ui, cuerpo, kb.top(), true);
+                liston(ui.painter(), Rect::from_min_max(pos2(kb.left() - 1.0, kb.bottom()), pos2(kb.right() + 1.0, cuerpo.bottom() - 7.0)), kb);
+                creditos(ui, hub, pos2(ventana.center().x, ventana.bottom() - 3.0), 19.0);
             }
 
         (cuerpo, x0, y0)
     }
 
-    /// Canto delantero de la chapa, como en el Electro 6: termina redondeado sobre el arranque de las
-    /// teclas, que quedan hundidas debajo y reciben su sombra. `y` es el borde de arriba del teclado.
-    fn canto_chapa(p: &egui::Painter, izq: f32, der: f32, y: f32) {
-        let banda = |de: f32, a: f32, arriba: Color32, abajo: Color32| {
-            grad_v(p, Rect::from_min_max(pos2(izq, y + de), pos2(der, y + a)), arriba, abajo);
-        };
-        let luz = |a: u8| Color32::from_rgba_unmultiplied(255, 150, 160, a);
-        banda(-20.0, -13.0, luz(0), luz(34)); // el plano empieza a curvarse y toma luz
-        banda(-13.0, -9.0, Color32::from_rgb(228, 36, 58), Color32::from_rgb(212, 20, 42));
-        banda(-9.0, -1.0, Color32::from_rgb(212, 20, 42), Color32::from_rgb(160, 8, 28));
-        banda(-1.0, 5.0, Color32::from_rgb(118, 4, 20), Color32::from_rgb(22, 0, 4)); // cara de abajo
-        banda(9.0, 27.0, Color32::from_black_alpha(130), Color32::TRANSPARENT); // sombra sobre las teclas
+    /// La barra bajo las teclas, como en el Nord: negra, derecha de costado a costado y al nivel de abajo de la
+    /// madera; la sombra del teclado arriba, un reflejo suave de cada blanca y el filo de abajo apenas iluminado.
+    fn liston(p: &egui::Painter, r: Rect, kb: Rect) {
+        const TONOS: [(f32, u8); 7] = [(0.0, 4), (0.18, 16), (0.38, 44), (0.56, 26), (0.8, 18), (0.92, 48), (1.0, 12)];
+        let tono = |g: u8| Color32::from_rgb(g, g, g.saturating_add(2));
+        for t in TONOS.windows(2) {
+            let y = |f: f32| r.top() + r.height() * f;
+            grad_v(p, Rect::from_min_max(pos2(r.left(), y(t[0].0)), pos2(r.right(), y(t[1].0))), tono(t[0].1), tono(t[1].1));
+        }
+        for par in teclado73::BLANCAS.windows(2) {
+            let (a, b) = (kb.left() + par[0] * kb.width(), kb.left() + par[1] * kb.width());
+            let (y0, y1) = (r.top() + 2.0, r.top() + r.height() * 0.62);
+            let mut m = egui::Mesh::default();
+            for (x, alfa) in [(a + 2.0, 0), ((a + b) / 2.0, 14), (b - 2.0, 0)] {
+                m.colored_vertex(pos2(x, y0), Color32::from_white_alpha(alfa));
+                m.colored_vertex(pos2(x, y1), Color32::TRANSPARENT);
+            }
+            m.indices.extend_from_slice(&[0, 2, 3, 0, 3, 1, 2, 4, 5, 2, 5, 3]);
+            p.add(egui::Shape::mesh(m));
+        }
+    }
+
+    /// Los costados: una sola pieza de cada lado, al ras de la chapa y ensanchada junto a las teclas.
+    /// Se dibujan enteros antes del canto (que así pasa por encima del costado) y después se repite solo la
+    /// madera, montada sobre todo. `y_kb` es el borde de arriba del teclado.
+    fn dibujar_costados(ui: &egui::Ui, cuerpo: Rect, y_kb: f32, solo_madera: bool) {
+        let sk = skin::obtener(ui.ctx());
+        let ancho = TAPA + CACHETE;
+        // Cortes en el sprite (filas de 1000) y dónde caen: las puntas y la junta con el canto no se deforman.
+        // Misma escala vertical que la chapa: el canto (fila 523) cae justo donde arrancan las teclas.
+        let filas = [0.0, 523.0, 1000.0];
+        let ys = [cuerpo.top() - 2.0, y_kb, cuerpo.bottom() + 3.0];
+        // Se montan un pelo sobre las teclas de las puntas: que no quede luz entre medio.
+        let ancho = ancho + 2.0;
+        // En el sprite derecho el costado de las teclas ocupa la primera parte; la junta y la madera, el resto.
+        let corte = 46.0 / 136.0;
+        for (sp, x, der) in [(&sk.costado_izq, cuerpo.left(), false), (&sk.costado_der, cuerpo.right() - ancho, true)] {
+            let (u0, u1) = match (solo_madera, der) {
+                (false, _) => (0.0, 1.0),
+                (true, true) => (corte, 1.0),
+                (true, false) => (0.0, 1.0 - corte),
+            };
+            for k in 0..2 {
+                skin::imagen_parte(ui.painter(), sp, Rect::from_min_max(pos2(x + u0 * ancho, ys[k]), pos2(x + u1 * ancho, ys[k + 1])), u0, u1, filas[k] / 1000.0, filas[k + 1] / 1000.0, Color32::WHITE);
+            }
+        }
+    }
+
+    /// Canto delantero de la chapa: termina redondeado sobre el arranque de las teclas, que quedan
+    /// hundidas debajo, reciben su sombra y se reflejan apenas en él. `kb` es el teclado.
+    fn canto_chapa(ui: &egui::Ui, izq: f32, der: f32, kb: Rect) {
+        let p = ui.painter();
+        let y = kb.top();
+        // Sombra del canto sobre las teclas y los costados, desde su borde (tapa la fila roja de arriba del teclado).
+        p.rect_filled(Rect::from_min_max(pos2(izq, y - 0.5), pos2(der, y + 2.5)), 0.0, Color32::from_rgb(20, 6, 9));
+        grad_v(p, Rect::from_min_max(pos2(izq, y + 2.5), pos2(der, y + 28.0)), Color32::from_black_alpha(165), Color32::TRANSPARENT);
+        // La ranura en sombra entre las teclas de las puntas y el costado.
+        let oscuro = Color32::from_black_alpha(170);
+        grad_h(p, Rect::from_min_max(pos2(kb.left() - 7.0, y), pos2(kb.left() + 0.5, kb.bottom())), Color32::TRANSPARENT, oscuro);
+        grad_h(p, Rect::from_min_max(pos2(kb.right() - 0.5, y), pos2(kb.right() + 7.0, kb.bottom())), oscuro, Color32::TRANSPARENT);
     }
 
     /// Dibuja el logo NORDICOe (blanco sobre transparente) centrado en `c` con ese ancho.
@@ -2293,7 +2403,7 @@ mod ui {
     /// cuando termina (y las bibliotecas ya están escaneadas) se funde y aparece el panel.
     #[allow(clippy::too_many_arguments)]
     fn pantalla_de_inicio(ui: &mut egui::Ui, ctx: &egui::Context, hub: &Arc<hub::Hub>, ventana: Rect, cuerpo: Rect, x0: f32, y0: f32, rack: bool, t: f64) {
-        const MINIMO: f64 = 1.8;
+        const MINIMO: f64 = 2.6;
         const MAXIMO: f64 = 8.0;
         const FUNDIDO: f64 = 0.7;
         let id_fin = egui::Id::new("t-listo");
@@ -2320,21 +2430,32 @@ mod ui {
             ui.set_opacity(alfa);
             ui.set_clip_rect(ventana);
             dibujar_cuerpo(ui, ctx, cuerpo, x0, y0, rack, false);
-            let c = pos2(cuerpo.center().x, cuerpo.center().y);
+            if !rack {
+                let kw = cuerpo.width() - 2.0 * (TAPA + CACHETE);
+                dibujar_costados(ui, cuerpo, cuerpo.bottom() - 25.0 - kw * teclado73::PROPORCION, false);
+            }
+            // El render va debajo del rojo: a la derecha, fundido hacia la placa donde están el logo y la carga.
+            let sk = skin::obtener(ctx);
+            let w_img = (cuerpo.height() * 16.0 / 9.0).min(cuerpo.width() * 0.66);
+            skin::imagen(ui.painter(), &sk.presentacion, Rect::from_min_max(pos2(cuerpo.right() - w_img, cuerpo.top()), cuerpo.right_bottom()), Color32::WHITE);
+            let c = pos2(cuerpo.left() + (cuerpo.width() - w_img * 0.78) / 2.0, cuerpo.center().y);
             let crema = Color32::from_rgb(244, 230, 226);
-            logo(ui, pos2(c.x, c.y - 60.0), (cuerpo.width() * 0.30).min(520.0), crema);
+            let tenue = |a: u8| Color32::from_rgba_unmultiplied(244, 230, 226, a);
+            logo(ui, pos2(c.x, c.y - 214.0), 820.0, crema);
+            let w_el = 820.0 * 0.5;
+            let h_el = w_el * sk.electric.size().y / sk.electric.size().x;
+            skin::imagen(ui.painter(), &sk.electric, Rect::from_min_size(pos2(c.x + 410.0 - w_el, c.y - 126.0), vec2(w_el, h_el)), crema);
             let p = ui.painter();
-            p.text(pos2(c.x, c.y + 8.0), Align2::CENTER_CENTER, "Instrumento eléctrico en capas · órgano · piano · cuerdas", skin::f_cond(15.0), crema);
-            p.text(pos2(c.x, c.y + 34.0), Align2::CENTER_CENTER, "Creado por Matías (Meteoro) · 2026", skin::f_cond(14.0), crema);
-            p.text(pos2(c.x, c.y + 56.0), Align2::CENTER_CENTER, format!("Versión {} · plugin CLAP", env!("CARGO_PKG_VERSION")), skin::f_cond(12.0), Color32::from_rgba_unmultiplied(244, 230, 226, 200));
-            p.text(pos2(c.x, c.y + 78.0), Align2::CENTER_CENTER, "Las bibliotecas de terceros pertenecen a sus autores y no forman parte de NORDICOe.", skin::f_cond(11.0), Color32::from_rgba_unmultiplied(244, 230, 226, 170));
+            p.text(pos2(c.x, c.y + 62.0), Align2::CENTER_CENTER, "Instrumento eléctrico en capas · órgano · piano · cuerdas", skin::f_cond(40.0), crema);
+            p.text(pos2(c.x, c.y + 116.0), Align2::CENTER_CENTER, format!("Creado por Matías (Meteoro) · 2026  ·  versión {}", env!("CARGO_PKG_VERSION")), skin::f_cond(32.0), tenue(215));
+            p.text(pos2(c.x, c.y + 164.0), Align2::CENTER_CENTER, "Las bibliotecas de terceros pertenecen a sus autores y no forman parte de NORDICOe.", skin::f_cond(26.0), tenue(170));
             // Barra de carga.
-            let barra = Rect::from_center_size(pos2(c.x, c.y + 126.0), vec2(420.0, 9.0));
-            p.rect_filled(barra.expand(2.0), 6.0, Color32::from_rgba_unmultiplied(40, 2, 6, 200));
-            p.rect_filled(barra, 5.0, Color32::from_rgba_unmultiplied(120, 10, 18, 230));
-            p.rect_filled(Rect::from_min_size(barra.min, vec2(barra.width() * progreso, barra.height())), 5.0, crema);
+            let barra = Rect::from_center_size(pos2(c.x, c.y + 240.0), vec2(820.0, 18.0));
+            p.rect_filled(barra.expand(4.0), 12.0, Color32::from_rgba_unmultiplied(40, 2, 6, 200));
+            p.rect_filled(barra, 9.0, Color32::from_rgba_unmultiplied(120, 10, 18, 230));
+            p.rect_filled(Rect::from_min_size(barra.min, vec2(barra.width() * progreso, barra.height())), 9.0, crema);
             let estado = if progreso >= 1.0 { "Listo" } else if ocupado { "Buscando bibliotecas de sonidos…" } else { "Cargando…" };
-            p.text(pos2(c.x, c.y + 148.0), Align2::CENTER_CENTER, estado, skin::f_cond(11.5), Color32::from_rgba_unmultiplied(244, 230, 226, 200));
+            p.text(pos2(c.x, c.y + 286.0), Align2::CENTER_CENTER, estado, skin::f_cond(28.0), tenue(200));
             // Mientras se ve la pantalla, el mouse no toca el panel de abajo.
             ui.interact(ventana, egui::Id::new("inicio-captura"), Sense::click_and_drag());
         });
@@ -2356,7 +2477,6 @@ mod ui {
     /// En modo rack las tapas son las «orejas» del rack, con sus tornillos.
     fn dibujar_cuerpo(ui: &mut egui::Ui, ctx: &egui::Context, cuerpo: Rect, x0: f32, y0: f32, rack: bool, con_tornillos: bool) {
         let sk = skin::obtener(ctx);
-        let chapa = skin::chapa(ctx);
         let p = ui.painter();
         for (i, a) in [(14.0_f32, 18u8), (9.0, 26), (4.0, 40)] {
             p.rect_filled(cuerpo.expand(i).translate(vec2(0.0, 5.0)), 14.0 + i, Color32::from_black_alpha(a));
@@ -2364,23 +2484,22 @@ mod ui {
         let ancho_tapa = if rack { 40.0 } else { TAPA };
         // Chapa entre las tapas (sus extremos quedan debajo de ellas).
         let chapa_r = Rect::from_min_max(pos2(cuerpo.left() + ancho_tapa - 2.0, cuerpo.top()), pos2(cuerpo.right() - ancho_tapa + 2.0, cuerpo.bottom()));
-        let tex = chapa.size_vec2();
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(chapa_r.width() / tex.x, chapa_r.height() / tex.y));
-        p.add(egui::epaint::RectShape::filled(chapa_r, 0.0, Color32::WHITE).with_texture(chapa.id(), uv));
-        // Labio superior (con el reflejo del filo), entre las tapas y al ras de ellas.
-        skin::imagen(p, &sk.labio_sup, Rect::from_min_max(pos2(chapa_r.left(), cuerpo.top() - 2.0), pos2(chapa_r.right(), cuerpo.top() + 34.0)), Color32::WHITE);
-        // Sombra que las tapas echan sobre la chapa, para que se lean unidas y no separadas por una línea.
-        for (i, alfa) in [70u8, 46, 28, 14, 6].into_iter().enumerate() {
-            let d = i as f32 * 1.5;
-            for x in [cuerpo.left() + ancho_tapa + d, cuerpo.right() - ancho_tapa - d - 1.5] {
-                p.rect_filled(Rect::from_min_max(pos2(x, cuerpo.top()), pos2(x + 1.5, cuerpo.bottom())), 0.0, Color32::from_black_alpha(alfa));
-            }
+        // Filo, superficie y canto salen juntos del render: el canto termina justo donde arrancan las teclas.
+        let y_kb = y0 + ALTO_PANEL + BAJO_CONTROLES;
+        p.rect_filled(Rect::from_min_max(pos2(chapa_r.left(), y_kb - 4.0), chapa_r.right_bottom()), 0.0, Color32::from_rgb(11, 11, 12));
+        // La chapa del render, a su escala: cada punta es la del render (la izquierda, espejada) y hacia el medio se
+        // repite ida y vuelta, así no hay ni un corte ni se estira la textura.
+        const FIN: f32 = 1449.0; // ancho del recorte en píxeles del render
+        // La chapa llega justo hasta la cara de la madera (lo que mide la madera dentro del costado), sin montarse.
+        let madera = (TAPA + CACHETE + 2.0) * 90.0 / 136.0;
+        let (izq, der) = (cuerpo.left() + madera - 0.3, cuerpo.right() - madera + 0.3);
+        let medio = (izq + der) / 2.0;
+        let k = ((der - izq) / 2.0 / (FIN + 1428.0)).max((y_kb - cuerpo.top() + 2.0) / 832.0);
+        let a = ((der - izq) / 2.0 / k - FIN).max(0.0);
+        for (x0, x1, s0, s1) in [(izq, medio - a * k, FIN, 0.0), (medio - a * k, medio, 0.0, a), (medio, medio + a * k, a, 0.0), (medio + a * k, der, 0.0, FIN)] {
+            skin::imagen_parte(p, &sk.chapa_render, Rect::from_min_max(pos2(x0, cuerpo.top() - 2.0), pos2(x1, y_kb)), s0 / FIN, s1 / FIN, 0.0, 1.0, Color32::WHITE);
         }
-        // Tapas laterales del render: misma altura que el cuerpo; solo su parte roja (sin la hendidura).
-        if !rack {
-            skin::imagen(p, &sk.tapa_izq, Rect::from_min_max(cuerpo.left_top() - vec2(0.0, 2.0), pos2(cuerpo.left() + ancho_tapa, cuerpo.bottom())), Color32::WHITE);
-            skin::imagen(p, &sk.tapa_der, Rect::from_min_max(pos2(cuerpo.right() - ancho_tapa, cuerpo.top() - 2.0), cuerpo.right_bottom()), Color32::WHITE);
-        } else {
+        if rack {
         skin::imagen_parte(p, &sk.extremo_izq, Rect::from_min_max(cuerpo.left_top(), pos2(cuerpo.left() + ancho_tapa, cuerpo.bottom())), 2.0 / 64.0, 49.0 / 64.0, 3.0 / 690.0, 671.0 / 690.0, Color32::WHITE);
         skin::imagen_parte(p, &sk.extremo_der, Rect::from_min_max(pos2(cuerpo.right() - ancho_tapa, cuerpo.top()), cuerpo.right_bottom()), 14.0 / 64.0, 62.0 / 64.0, 3.0 / 690.0, 671.0 / 690.0, Color32::WHITE);
         }
@@ -2500,7 +2619,8 @@ mod ui {
     }
 
     /// Texto fino con los créditos de las bibliotecas de terceros que están sonando.
-    fn creditos(ui: &mut egui::Ui, hub: &Arc<hub::Hub>) {
+    /// Los créditos completos de las bibliotecas cargadas, uno por línea.
+    fn creditos_texto(hub: &Arc<hub::Hub>) -> String {
         let mut partes = Vec::new();
         for (nombre, motor) in [("ORGAN", engine::MotorSel::Organ), ("PIANO", engine::MotorSel::Piano), ("SAMPLE", engine::MotorSel::Sample)] {
             let e = hub.estado(motor);
@@ -2508,11 +2628,17 @@ mod ui {
                 partes.push(format!("{nombre}: {}", e.credito));
             }
         }
-        if partes.is_empty() {
+        partes.join("\n")
+    }
+
+    /// Aviso corto al filo de abajo; el detalle de cada biblioteca aparece al pasar el mouse.
+    fn creditos(ui: &mut egui::Ui, hub: &Arc<hub::Hub>, centro_abajo: egui::Pos2, letra: f32) {
+        let detalle = creditos_texto(hub);
+        if detalle.is_empty() {
             return;
         }
-        let texto = partes.join("   ");
-        ui.add(egui::Label::new(egui::RichText::new(texto).font(skin::f_cond(10.0)).color(Color32::from_rgb(168, 160, 158))).truncate());
+        let r = ui.painter().text(centro_abajo, Align2::CENTER_BOTTOM, "Bibliotecas de terceros · uso personal", skin::f_cond(letra), Color32::from_rgb(168, 160, 158));
+        ui.interact(r, egui::Id::new("creditos"), Sense::hover()).on_hover_text(detalle);
     }
 
     // ───────────────────────── piezas de la serigrafía ─────────────────────────
@@ -2859,7 +2985,7 @@ mod ui {
         let led = |ui: &mut egui::Ui, rotulo: &str, encendido: bool| {
             let (rect, resp) = ui.allocate_exact_size(vec2(ancho, 18.0), Sense::click());
             let p = ui.painter();
-            skin::imagen(p, sk.led_para(if encendido { 0 } else { 4 }, 18.0 * esc_actual(ui)), Rect::from_center_size(pos2(rect.left() + 7.0, rect.center().y), vec2(18.0, 18.0)), Color32::WHITE);
+            skin::imagen(p, sk.led_para(if !encendido { 4 } else if rotulo == "LIBRARY" { 3 } else { 0 }, 18.0 * esc_actual(ui)), Rect::from_center_size(pos2(rect.left() + 7.0, rect.center().y), vec2(18.0, 18.0)), Color32::WHITE);
             p.text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, rotulo, skin::f_cond(11.5), if encendido { SERIGRAFIA } else { Color32::from_rgb(160, 162, 158) });
             resp.on_hover_text(info_fila(rotulo))
         };
@@ -2885,7 +3011,7 @@ mod ui {
             let texto = if est.cargando {
                 "cargando…".to_string()
             } else if est.nombre.is_empty() {
-                "elegí un sonido en el LCD".to_string()
+                "elegí en el LCD".to_string()
             } else {
                 est.nombre.clone()
             };
@@ -3012,7 +3138,7 @@ mod ui {
         let activo = ui.ctx().data(|d| d.get_temp::<i32>(egui::Id::new("nordicoe-prog-activo"))).unwrap_or(-1);
         let barras = barras_actuales(p);
         let painter = ui.painter().with_clip_rect(rect.shrink(1.0));
-        let k_ = (rect.height() / 99.0).min(1.0);
+        let k_ = rect.height() / 99.0; // crece con la pantalla: al agrandar el módulo la letra acompaña
         let (x, y) = (rect.left() + 8.0 * k_, rect.top());
         let programa = (1..=4).contains(&activo);
         let (numero, nombre) = if programa { (format!("P:{activo}"), PROGRAM_NAMES[activo as usize - 1].to_uppercase()) } else { ("--".to_string(), "MANUAL".to_string()) };
@@ -3024,20 +3150,20 @@ mod ui {
             let fila = y + 44.0 * k_ + i as f32 * 18.0 * k_;
             let (_, on, zona, _, _) = canal_de(p, motor);
             let tinta = if on.value() { DISPLAY_INK } else { DISPLAY_INK.linear_multiply(0.22) };
-            let caja = Rect::from_min_size(pos2(x, fila + 1.0 * k_), vec2(20.0, 14.0 * k_));
+            let caja = Rect::from_min_size(pos2(x, fila + 1.0 * k_), vec2(20.0 * k_, 14.0 * k_));
             painter.rect_filled(caja, 1.0, tinta);
             match i {
                 // órgano: tres tiradores; piano: teclas; samples: forma de onda
                 0 => {
                     for (k, largo) in [6.0_f32, 9.0, 5.0].into_iter().enumerate() {
-                        let cx = caja.left() + 3.0 + k as f32 * 6.0;
-                        painter.rect_filled(Rect::from_min_size(pos2(cx, caja.top() + 2.0), vec2(2.0, largo * k_)), 0.0, DISPLAY_BG);
-                        painter.rect_filled(Rect::from_min_size(pos2(cx - 1.0, caja.top() + largo * k_), vec2(4.0, 3.0)), 0.0, DISPLAY_BG);
+                        let cx = caja.left() + (3.0 + k as f32 * 6.0) * k_;
+                        painter.rect_filled(Rect::from_min_size(pos2(cx, caja.top() + 2.0 * k_), vec2(2.0 * k_, largo * k_)), 0.0, DISPLAY_BG);
+                        painter.rect_filled(Rect::from_min_size(pos2(cx - 1.0 * k_, caja.top() + largo * k_), vec2(4.0, 3.0) * k_), 0.0, DISPLAY_BG);
                     }
                 }
                 1 => {
                     for k in 0..4 {
-                        painter.rect_filled(Rect::from_min_size(pos2(caja.left() + 3.0 + k as f32 * 4.0, caja.top() + 2.0), vec2(2.0, 7.0 * k_)), 0.0, DISPLAY_BG);
+                        painter.rect_filled(Rect::from_min_size(pos2(caja.left() + (3.0 + k as f32 * 4.0) * k_, caja.top() + 2.0 * k_), vec2(2.0 * k_, 7.0 * k_)), 0.0, DISPLAY_BG);
                     }
                 }
                 _ => {
@@ -3050,15 +3176,15 @@ mod ui {
             let sonido = if usa_biblioteca(p, motor) && !est.nombre.is_empty() { est.nombre.clone() } else { nombre_motor(p, motor).to_string() };
             // el órgano de síntesis deja lugar a sus tiradores a la derecha
             let graficos = motor == engine::MotorSel::Organ && !usa_biblioteca(p, motor);
-            let tope = rect.right() - if graficos { 62.0 } else if split.is_empty() { 4.0 } else { 24.0 };
-            painter.with_clip_rect(Rect::from_min_max(pos2(x + 24.0, fila), pos2(tope, fila + 18.0 * k_))).text(pos2(x + 25.0, fila), Align2::LEFT_TOP, sonido, skin::f_px(15.0 * k_), tinta);
+            let tope = rect.right() - k_ * if graficos { 62.0 } else if split.is_empty() { 4.0 } else { 24.0 };
+            painter.with_clip_rect(Rect::from_min_max(pos2(x + 24.0 * k_, fila), pos2(tope, fila + 18.0 * k_))).text(pos2(x + 25.0 * k_, fila), Align2::LEFT_TOP, sonido, skin::f_px(15.0 * k_), tinta);
             if on.value() && !split.is_empty() {
                 painter.text(pos2(rect.right() - 6.0, fila + 3.0 * k_), Align2::RIGHT_TOP, if zona.value() == ZonaChoice::Lo { "LO" } else { "UP" }, skin::f_px(10.0 * k_), tinta);
             }
             if graficos {
                 for (k, v) in barras.iter().enumerate() {
-                    let bx = rect.right() - 58.0 + k as f32 * 4.6 - if split.is_empty() { -6.0 } else { 6.0 };
-                    painter.rect_filled(Rect::from_min_size(pos2(bx, y + 41.0 * k_), vec2(3.2, (2.0 + *v as f32 * 1.7) * k_)), 0.0, tinta);
+                    let bx = rect.right() + k_ * (-58.0 + k as f32 * 4.6 - if split.is_empty() { -6.0 } else { 6.0 });
+                    painter.rect_filled(Rect::from_min_size(pos2(bx, y + 41.0 * k_), vec2(3.2 * k_, (2.0 + *v as f32 * 1.7) * k_)), 0.0, tinta);
                 }
             }
         }
@@ -3607,10 +3733,13 @@ mod ui {
         /// Lista de presets, ampliada.
         Presets,
         Guia,
+        /// Lo primero que abre el display: librerías y bancos; ajustes y guía al costado.
+        Inicio,
         /// Bancos USER (STORE mantenido).
         Bancos,
     }
 
+    const FOCO_INICIO: i32 = 9;
     const ID_EXPANDIDO: &str = "nordicoe-lcd-expandido";
 
     fn expandido(ctx: &egui::Context) -> bool {
@@ -3630,6 +3759,7 @@ mod ui {
             5 => Some(ModoG::Editor(PanelUser::Piano)),
             6 => Some(ModoG::OrganFx),
             7 => Some(ModoG::Guia),
+            FOCO_INICIO => Some(ModoG::Inicio),
             FOCO_BANCOS => Some(ModoG::Bancos),
             3 if expandido(ctx) => Some(ModoG::Presets),
             _ if expandido(ctx) => leer_foco(ctx).map(ModoG::Lista),
@@ -3759,6 +3889,39 @@ mod ui {
         resp.clicked()
     }
 
+    /// «Acerca de…»: el equipo que NORDICOe reúne y su ficha técnica.
+    fn g_acerca(ui: &mut egui::Ui, ctx: &egui::Context, area: Rect) {
+        const FICHA: [(&str, &str); 7] = [
+            ("ÓRGANO PROPIO", "Motor tonewheel: drawbars, percusión, vibrato / chorus y Leslie"),
+            ("SINTETIZADOR PROPIO", "Filtro, envolventes, LFO, arpegiador, unísono y FM"),
+            ("PIANOS PROPIOS", "Acústico modal y eléctricos, más las bibliotecas"),
+            ("BIBLIOTECAS SF2", "SoundFont, cada una a nombre de su autor"),
+            ("PANEL Y CONTROLES 1:1", "Como en el instrumento, con efectos propios"),
+            ("DINÁMICA Y PESO", "Calibrados para acercarse a un piano real"),
+            ("PARA EL VIVO", "Split, MIDI learn, uso standalone, CLAP y VST3 (Rust)"),
+        ];
+        let sk = skin::obtener(ctx);
+        let w = (area.width() * 0.48).min(area.height() * 16.0 / 9.0);
+        let foto = Rect::from_min_size(area.min, vec2(w, w * 9.0 / 16.0));
+        skin::imagen(ui.painter(), &sk.acerca, foto, Color32::WHITE);
+        let p = ui.painter();
+        p.rect_stroke(foto, 6.0, Stroke::new(1.5_f32, DISPLAY_INK.linear_multiply(0.5)), egui::StrokeKind::Outside);
+        let x = foto.right() + 18.0;
+        let ancho = area.right() - x;
+        let mut y = area.top();
+        p.text(pos2(x, y), Align2::LEFT_TOP, format!("NORDICOe electric  ·  v{}", env!("CARGO_PKG_VERSION")), skin::f_lcd(23.0), DISPLAY_INK);
+        y += 34.0;
+        for (titulo, texto) in FICHA {
+            p.text(pos2(x, y), Align2::LEFT_TOP, titulo, skin::f_lcd(16.0), DISPLAY_INK.linear_multiply(0.6));
+            y += 17.0;
+            let g = p.layout(texto.to_string(), skin::f_lcd(17.0), DISPLAY_INK, ancho);
+            let alto = g.size().y;
+            p.galley(pos2(x, y), g, DISPLAY_INK);
+            y += alto + 6.0;
+        }
+        p.text(pos2(area.left(), foto.bottom() + 12.0), Align2::LEFT_TOP, "Mucho más que un lector de librerías Nord.\nCreado por Matías (Meteoro) · 2026 · uso personal", skin::f_lcd(18.0), DISPLAY_INK.linear_multiply(0.75));
+    }
+
     /// La pantalla grande: editor del Sample Synth / Piano o menú de ajustes.
     fn pantalla_grande(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>, ventana: Rect) {
         let Some(modo) = modo_grande(ctx) else { return };
@@ -3787,7 +3950,7 @@ mod ui {
         grad_v(ui.painter(), r.shrink(1.0), Color32::from_rgba_unmultiplied(70, 110, 200, 8), Color32::from_rgba_unmultiplied(0, 0, 0, 40));
         ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::new("g-ayuda")));
         {
-            let barra = Rect::from_min_max(pos2(r.left(), r.top() - 12.0), pos2(r.right() - 160.0, r.top() + 60.0));
+            let barra = Rect::from_min_max(pos2(r.left(), r.top() - 12.0), pos2(r.right() - 300.0, r.top() + 60.0));
             let agarre = ui.interact(barra, egui::Id::new("nordicoe-pantalla-grande-barra"), Sense::drag());
             agarre.clone().on_hover_cursor(egui::CursorIcon::Grab);
             if agarre.dragged() {
@@ -3797,7 +3960,7 @@ mod ui {
             }
             // Asa visible: tres rayitas a la derecha del título.
             for k in 0..3 {
-                ui.painter().line_segment([pos2(r.right() - 190.0, r.top() + 22.0 + k as f32 * 6.0), pos2(r.right() - 170.0, r.top() + 22.0 + k as f32 * 6.0)], Stroke::new(1.5_f32, DISPLAY_INK.linear_multiply(0.45)));
+                ui.painter().line_segment([pos2(r.right() - 326.0, r.top() + 22.0 + k as f32 * 6.0), pos2(r.right() - 306.0, r.top() + 22.0 + k as f32 * 6.0)], Stroke::new(1.5_f32, DISPLAY_INK.linear_multiply(0.45)));
             }
         }
 
@@ -3805,7 +3968,7 @@ mod ui {
             ModoG::Editor(PanelUser::Sample) if !usa_biblioteca(p, engine::MotorSel::Sample) && p.strings_sel.value() == StringsChoice::Synth => ("SYNTH  ·  EDIT", vec!["SOUND", "ENVELOPES", "SAVE", "LFO · ARP"]),
             ModoG::Editor(PanelUser::Sample) => ("SAMPLE SYNTH  ·  EDIT", vec!["SOUND", "MOD · FX", "SAVE"]),
             ModoG::Editor(PanelUser::Piano) => ("PIANO  ·  EDIT", vec!["SOUND", "MOD · FX", "SAVE"]),
-            ModoG::Menu => ("MENU  ·  AJUSTES", vec!["ORGAN", "PERC · CLICK", "ROTARY · EQ", "MIDI LEARN", "LIBRARIES", "SORT", "DISPLAY", "SPLIT"]),
+            ModoG::Menu => ("MENU  ·  AJUSTES", vec!["ORGAN", "PERC · CLICK", "ROTARY · EQ", "MIDI LEARN", "LIBRARIES", "SORT", "DISPLAY", "SPLIT", "CATEGORÍAS"]),
             ModoG::Lista(m) => {
                 let mut t = vec!["ALL"];
                 t.extend(hub.clases(m).iter().copied());
@@ -3814,16 +3977,23 @@ mod ui {
             ModoG::Presets => ("PRESETS  ·  CARGAR Y GUARDAR", vec!["PRESETS"]),
             ModoG::OrganFx => ("ORGAN LIBRARY  ·  RACK FX", vec!["AGING", "PREAMP", "LESLIE", "SPRING"]),
             ModoG::Bancos => ("BANCOS USER", vec!["GUARDAR", "CARGAR", "QUÉ GUARDA"]),
+            ModoG::Inicio => ("NORDICOe  ·  LIBRERÍAS Y BANCOS", vec!["LIBRERÍAS", "BANCOS USER", "CARGAR", "ACOMODAR", "AJUSTES", "GUÍA", "ACERCA DE"]),
             ModoG::Guia => ("NORDICOe  ·  GUÍA", vec!["ORGAN", "PIANO", "SAMPLE", "EFFECTS", "PROGRAM", "AJUSTES"]),
         };
-        let cabeza = Rect::from_min_max(r.left_top() + vec2(20.0, 12.0), pos2(r.right() - 204.0, r.top() + 50.0));
+        let cabeza = Rect::from_min_max(r.left_top() + vec2(20.0, 12.0), pos2(r.right() - 340.0, r.top() + 50.0));
         ui.painter().rect_filled(cabeza, 2.0, DISPLAY_INK);
         ui.painter().with_clip_rect(cabeza).text(cabeza.center(), Align2::CENTER_CENTER, titulo, skin::f_lcd(30.0), DISPLAY_BG);
         ui.painter().line_segment([pos2(r.left() + 16.0, r.top() + 60.0), pos2(r.right() - 16.0, r.top() + 60.0)], Stroke::new(1.0_f32, DISPLAY_INK.linear_multiply(0.35)));
+        // La guía, a mano desde cualquier pantalla.
+        if !matches!(modo, ModoG::Guia) && g_boton(ui, Rect::from_min_size(pos2(r.right() - 288.0, r.top() + 12.0), vec2(126.0, 38.0)), "guia", "GUÍA", false) {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_MENU), false));
+            fijar_expandido(ctx, false);
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), 7_i32));
+        }
         if g_boton(ui, Rect::from_min_size(pos2(r.right() - 150.0, r.top() + 12.0), vec2(126.0, 38.0)), "back", "BACK", false) {
             match modo {
                 ModoG::Menu => ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_MENU), false)),
-                ModoG::Editor(_) | ModoG::OrganFx | ModoG::Guia | ModoG::Bancos => fijar_foco(ctx, None),
+                ModoG::Editor(_) | ModoG::OrganFx | ModoG::Guia | ModoG::Inicio | ModoG::Bancos => fijar_foco(ctx, None),
                 // Las listas ampliadas se cierran (el botón EXP del LCD chico las vuelve a abrir).
                 ModoG::Lista(_) | ModoG::Presets => {
                     fijar_expandido(ctx, false);
@@ -3840,6 +4010,7 @@ mod ui {
             ModoG::Presets => egui::Id::new(("g-pag", 98)),
             ModoG::OrganFx => egui::Id::new(("g-pag", 97)),
             ModoG::Guia => egui::Id::new(("g-pag", 96)),
+            ModoG::Inicio => egui::Id::new(("g-pag", 94)),
             ModoG::Bancos => egui::Id::new(("g-pag", 95)),
         };
         let mut pag: usize = ctx.data(|d| d.get_temp::<usize>(id_pag)).unwrap_or(0).min(tabs.len() - 1);
@@ -3863,6 +4034,7 @@ mod ui {
             ModoG::Bancos => g_bancos(ui, setter, p, hub, pag, area),
             ModoG::OrganFx => g_organ_fx(ui, setter, p, hub, pag, &mut a, &mut b),
             ModoG::Menu if pag == 5 => g_clasificar(ui, hub, area),
+            ModoG::Menu if pag == 8 => g_categorias(ui, p, hub, area),
             ModoG::Menu => g_pagina_menu(ui, setter, p, hub, pag, area, &mut a, &mut b),
             ModoG::Guia if pag == 5 => {
                 // AJUSTES: el menú de siempre
@@ -3873,6 +4045,33 @@ mod ui {
                 fijar_foco(ctx, None);
             }
             ModoG::Guia => guia_foto(ui, ctx, p, pag, area),
+            ModoG::Inicio => match pag {
+                0 => g_categorias(ui, p, hub, area),
+                1 => {
+                    let id = egui::Id::new("g-inicio-banco");
+                    let sub: usize = ctx.data(|d| d.get_temp(id)).unwrap_or(1);
+                    for (i, nombre) in ["GUARDAR", "CARGAR", "QUÉ GUARDA"].into_iter().enumerate() {
+                        let rb = Rect::from_min_size(pos2(area.left() + i as f32 * 208.0, area.top()), vec2(200.0, 36.0));
+                        if g_boton(ui, rb, &format!("ini-banco{i}"), nombre, i == sub) {
+                            ctx.data_mut(|d| d.insert_temp(id, i));
+                        }
+                    }
+                    g_bancos(ui, setter, p, hub, sub, Rect::from_min_max(area.min + vec2(0.0, 48.0), area.max));
+                }
+                2 => g_pagina_menu(ui, setter, p, hub, 4, area, &mut a, &mut b),
+                3 => g_clasificar(ui, hub, area),
+                6 => g_acerca(ui, ctx, area),
+                _ => {
+                    // AJUSTES y GUÍA llevan a sus pantallas; al volver a abrir se arranca en LIBRERÍAS.
+                    ctx.data_mut(|d| d.insert_temp(id_pag, 0_usize));
+                    if pag == 4 {
+                        ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_MENU), true));
+                        fijar_foco(ctx, None);
+                    } else {
+                        ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), 7_i32));
+                    }
+                }
+            },
         }
         // Pie: ayuda del renglón señalado y tipografía.
         let pie_y = r.bottom() - 46.0;
@@ -4007,6 +4206,9 @@ mod ui {
                 if g_texto(ui, a, "FILTER VEL", if p.ss_fvel.value() { "ON" } else { "OFF" }, "FILTER VEL: la fuerza también abre o cierra el brillo de las muestras.") {
                     set_bool(setter, &p.ss_fvel, !p.ss_fvel.value());
                 }
+                if g_texto(ui, a, "SIN ATAQUE", if p.ss_skip.value() { "ON" } else { "OFF" }, "SIN ATAQUE: cada nota arranca pasado el ataque, como un colchón. No disponible en esta versión.") {
+                    set_bool(setter, &p.ss_skip, !p.ss_skip.value());
+                }
                 g_barra(ui, setter, a, &p.strings_level, "LEVEL", "LEVEL: volumen del Sample Synth en la mezcla.");
                 g_seccion(ui, b, "FILTER");
                 g_barra(ui, setter, b, m[0], "CUTOFF", "CUTOFF: pasabajos sobre las muestras (todo a la derecha = abierto).");
@@ -4128,6 +4330,40 @@ mod ui {
 
     /// Lista de bibliotecas ampliada: cada BANCO (archivo de la biblioteca) es un encabezado y sus sonidos cuelgan debajo; el banco
     /// y el sonido actuales se ven resaltados y la lista se acomoda sola cuando se cambia con las flechas del teclado (arriba y abajo = banco, izquierda y derecha = sonido).
+    /// MENU > CATEGORÍAS: las bibliotecas de cada módulo ordenadas por banco (GRAND, UPRIGHT…), con cuántos sonidos trae cada uno.
+    fn g_categorias(ui: &mut egui::Ui, p: &NordicoeParams, hub: &Arc<hub::Hub>, area: Rect) {
+        use engine::MotorSel::{Organ, Piano, Sample};
+        let ctx = ui.ctx().clone();
+        let (id_m, id_c) = (egui::Id::new("g-cat-motor"), egui::Id::new("g-cat-clase"));
+        let m_i: usize = ctx.data(|d| d.get_temp(id_m)).unwrap_or(1);
+        let motores = [(Organ, "ORGAN"), (Piano, "PIANO"), (Sample, "SAMPLE SYNTH")];
+        let motor = motores[m_i.min(2)].0;
+        let ancho = (area.width() - 16.0) / 3.0;
+        for (i, (m, nombre)) in motores.into_iter().enumerate() {
+            let r = Rect::from_min_size(pos2(area.left() + i as f32 * (ancho + 8.0), area.top()), vec2(ancho, 36.0));
+            if g_boton(ui, r, &format!("cat-m{i}"), &format!("{nombre}  ({})", hub.opciones_clase(m, None).len()), i == m_i) {
+                ctx.data_mut(|d| {
+                    d.insert_temp(id_m, i);
+                    d.insert_temp(id_c, 0_usize);
+                });
+            }
+        }
+        let clases = hub.clases(motor);
+        let sel: usize = ctx.data(|d| d.get_temp(id_c)).unwrap_or(0).min(clases.len());
+        let por_fila = 5;
+        let ancho = (area.width() - 8.0 * (por_fila - 1) as f32) / por_fila as f32;
+        for i in 0..=clases.len() {
+            let (nombre, clase) = if i == 0 { ("TODOS", None) } else { (clases[i - 1], Some(clases[i - 1])) };
+            let r = Rect::from_min_size(pos2(area.left() + (i % por_fila) as f32 * (ancho + 8.0), area.top() + 46.0 + (i / por_fila) as f32 * 38.0), vec2(ancho, 32.0));
+            if g_boton(ui, r, &format!("cat-c{i}"), &format!("{nombre}  ({})", hub.opciones_clase(motor, clase).len()), i == sel) {
+                ctx.data_mut(|d| d.insert_temp(id_c, i));
+            }
+        }
+        let filas = (clases.len() + 1).div_ceil(por_fila);
+        let resto = Rect::from_min_max(pos2(area.left(), area.top() + 52.0 + filas as f32 * 38.0), area.max);
+        g_lista(ui, p, hub, motor, resto, sel);
+    }
+
     fn g_lista(ui: &mut egui::Ui, p: &NordicoeParams, hub: &Arc<hub::Hub>, motor: engine::MotorSel, area: Rect, sel_clase: usize) {
         let ctx = ui.ctx().clone();
         let clases = hub.clases(motor);
@@ -4773,11 +5009,30 @@ mod ui {
         skin::imagen(ui.painter(), sk.led_para(color, 19.0 * esc_actual(ui)), Rect::from_center_size(c, vec2(19.0, 19.0)), Color32::WHITE);
     }
 
+    /// Perilla SELECT sin fin: girarla (arrastrar o rueda) pasa de sonido, el clic pasa de banco (derecho: el anterior).
+    /// Devuelve los pasos de sonido y de banco; la tapa queda girada lo que se la movió.
+    fn perilla_select(ui: &mut egui::Ui, motor: engine::MotorSel, c: egui::Pos2, diam: f32, ayuda: &str) -> (i32, i32) {
+        let sk = skin::obtener(ui.ctx());
+        let id = egui::Id::new(("perilla-select", motor as u8));
+        let r = ui.interact(Rect::from_center_size(c, vec2(diam + 6.0, diam + 6.0)), id, Sense::click_and_drag());
+        let (sonido, banco) = gesto_select(ui, &r);
+        r.on_hover_text(ayuda);
+        let pasos = ui.ctx().data(|d| d.get_temp::<i32>(id)).unwrap_or(0) + sonido + banco;
+        ui.ctx().data_mut(|d| d.insert_temp(id, pasos));
+        let spr = &sk.knob;
+        skin::imagen_girada(ui.painter(), spr, c, vec2(diam, diam * spr.size().y / spr.size().x), (pasos as f32 * 24.0).to_radians(), Color32::WHITE);
+        (sonido, banco)
+    }
+
     /// LED con su rótulo a la derecha; toda la fila responde al clic.
     fn fila_led(ui: &mut egui::Ui, x: f32, y: f32, w: f32, on: bool, amarillo: bool, texto: &str) -> egui::Response {
         let r = Rect::from_min_size(pos2(x, y - 7.0), vec2(w, 14.0));
         let resp = ui.interact(r, egui::Id::new(("fila", (x * 10.0) as i32, (y * 10.0) as i32)), Sense::click());
-        led(ui, pos2(x + 5.0, y), on, amarillo);
+        if on && matches!(texto, "FAST" | "LONG REL" | "BRIGHT" | "PING PONG" | "DEEP" | "WURLY") {
+            led_color(ui, pos2(x + 5.0, y), 3);
+        } else {
+            led(ui, pos2(x + 5.0, y), on, amarillo);
+        }
         ui.painter().text(pos2(x + 13.0, y), Align2::LEFT_CENTER, texto, skin::f_cond(10.5), if on { SERIGRAFIA } else { Color32::from_rgb(196, 196, 190) });
         let explicita = tomar_tip(ui);
         match explicita {
@@ -4861,7 +5116,7 @@ mod ui {
     fn rect_chapa(p: &egui::Painter, r: Rect, radio: f32) {
         let chapa = skin::chapa(p.ctx());
         let tex = chapa.size_vec2();
-        let uv = Rect::from_min_size(pos2(r.left() / tex.x, r.top() / tex.y), vec2(r.width() / tex.x, r.height() / tex.y));
+        let uv = Rect::from_min_size(pos2(r.left() / tex.x * 2.0, 0.4), vec2(r.width() / tex.x * 2.0, r.height() / tex.y / 2.0));
         p.add(egui::epaint::RectShape::filled(r, radio, Color32::WHITE).with_texture(chapa.id(), uv));
     }
 
@@ -5118,7 +5373,9 @@ mod ui {
         ];
         for (i, (param, nombre, estilo, ayuda)) in botones.into_iter().enumerate() {
             let x = px + 4.0 + i as f32 * 46.0;
-            led(ui, pos2(x + 8.0, c.top() + 41.0), param.value(), false);
+            // azul para lo que elige un segundo modo (percusión rápida, tercera armónica)
+            let color = if !param.value() { 4 } else if matches!(nombre, "FAST" | "THIRD") { 3 } else { 0 };
+            led_color(ui, pos2(x + 8.0, c.top() + 41.0), color);
             rotulo(ui, pos2(x + 15.0, c.top() + 41.0), Align2::LEFT_CENTER, nombre, 10.0, SERIGRAFIA);
             tip(ui, ayuda);
             if pill(ui, Rect::from_min_size(pos2(x, c.top() + 50.0), vec2(40.0, 22.0)), estilo).clicked() {
@@ -5357,32 +5614,50 @@ mod ui {
             if pill(ui, Rect::from_min_size(pos2(x1 - 14.0, c.top() + 176.0), vec2(40.0, 20.0)), Pill::Gris).clicked() {
                 set_int(setter, &p.ss_dyn, (v + 1) % 4);
             }
-            led(ui, pos2(x2 - 2.0, c.top() + 168.0), p.ss_fvel.value(), false);
+            led_color(ui, pos2(x2 - 2.0, c.top() + 168.0), if p.ss_fvel.value() { 3 } else { 4 });
             rotulo(ui, pos2(x2 + 5.0, c.top() + 168.0), Align2::LEFT_CENTER, "FILTER", 9.5, SERIGRAFIA);
             tip(ui, "FILTER VEL: la fuerza también abre o cierra el brillo de la biblioteca.");
             if pill(ui, Rect::from_min_size(pos2(x2 - 8.0, c.top() + 176.0), vec2(40.0, 20.0)), Pill::Gris).clicked() {
                 set_bool(setter, &p.ss_fvel, !p.ss_fvel.value());
             }
+            led_color(ui, pos2(x1 - 6.0, c.top() + 212.0), if p.ss_skip.value() { 3 } else { 4 });
+            rotulo(ui, pos2(x1, c.top() + 212.0), Align2::LEFT_CENTER, "SIN ATAQUE", 9.5, SERIGRAFIA);
+            // Se toca el propio rótulo: debajo está EDIT y no entra otro botón.
+            let fila = Rect::from_min_size(pos2(x1 - 12.0, c.top() + 205.0), vec2(68.0, 14.0));
+            let toque = ui.interact(fila, egui::Id::new("ss-sin-ataque"), Sense::click());
+            if toque.on_hover_text("SIN ATAQUE: cada nota arranca pasado el ataque, como un colchón. No disponible en esta versión.").clicked() {
+                set_bool(setter, &p.ss_skip, !p.ss_skip.value());
+            }
         } else if p.strings_sel.value() == StringsChoice::Synth {
             knob_n(ui, setter, &p.sy_aatt, "ATTACK", pos2(x1, c.top() + 118.0), 28.0, false, false);
-            knob_n(ui, setter, &p.sy_arel, "RELEASE", pos2(x2, c.top() + 118.0), 28.0, false, false);
-            knob_n(ui, setter, &p.sy_reso, "RESO", pos2(x1, c.top() + 198.0), 28.0, false, false);
-            knob_n(ui, setter, &p.sy_cutoff, "CUTOFF", pos2(x2, c.top() + 198.0), 28.0, false, false);
+            knob_n(ui, setter, &p.sy_arel, "REL", pos2(x2, c.top() + 118.0), 28.0, false, false);
+            knob_n(ui, setter, &p.sy_reso, "RESO", pos2(x1, c.top() + 193.0), 28.0, false, false);
+            knob_n(ui, setter, &p.sy_cutoff, "CUTOFF", pos2(x2, c.top() + 193.0), 28.0, false, false);
         } else {
             knob_n(ui, setter, &p.st_attack, "ATTACK", pos2(x1, c.top() + 118.0), 28.0, false, false);
-            knob_n(ui, setter, &p.st_release, "RELEASE", pos2(x2, c.top() + 118.0), 28.0, false, false);
-            knob_n(ui, setter, &p.st_ensemble, "ENSEMBLE", pos2(x1 - 4.0, c.top() + 198.0), 28.0, false, false);
-            knob_n(ui, setter, &p.st_bright, "BRIGHT", pos2(x2 + 3.0, c.top() + 198.0), 28.0, false, false);
+            knob_n(ui, setter, &p.st_release, "REL", pos2(x2, c.top() + 118.0), 28.0, false, false);
+            knob_n(ui, setter, &p.st_ensemble, "ENSEMBLE", pos2(x1 - 4.0, c.top() + 193.0), 28.0, false, false);
+            knob_n(ui, setter, &p.st_bright, "BRIGHT", pos2(x2 + 3.0, c.top() + 193.0), 28.0, false, false);
         }
         // EDIT: abre el editor de sonido en el LCD (síntesis propia o ajustes de la biblioteca).
         let editando = foco_crudo(ui.ctx()) == 4;
         tip(ui, "EDIT: el LCD pasa a ser el editor de sonido (oscilador, filtro, envolvente, vibrato, efectos). En la última página se guarda con nombre y categoría.");
-        let r_edit = pill(ui, Rect::from_min_size(pos2(c.left() + 80.0, c.top() + 236.0), vec2(34.0, 16.0)), if editando { Pill::Crema } else { Pill::Gris });
-        rotulo(ui, pos2(c.left() + 120.0, c.top() + 244.0), Align2::LEFT_CENTER, "EDIT", 9.5, SERIGRAFIA);
+        let r_edit = pill(ui, Rect::from_min_size(pos2(c.left() + 101.0, c.top() + 236.0), vec2(22.0, 16.0)), if editando { Pill::Crema } else { Pill::Gris });
+        rotulo(ui, pos2(c.left() + 126.0, c.top() + 244.0), Align2::LEFT_CENTER, "EDIT", 9.5, SERIGRAFIA);
+        let (sonido, banco) = perilla_select(ui, engine::MotorSel::Sample, pos2(c.left() + 87.0, c.top() + 244.0), 22.0, "SAMPLE SELECT: girar pasa de sonido; clic pasa de banco (clic derecho: el anterior). Sin biblioteca recorre ENSEMBLE → SYNTH → CHOIR → ORCHESTRA.");
+        if !p.sample_sf2.value() {
+            if sonido + banco != 0 {
+                let i = tipos.iter().position(|(v, _)| *v == p.strings_sel.value()).unwrap_or(0) as i32;
+                aplicar_tipo(setter, p, tipos[(i + sonido + banco).rem_euclid(4) as usize].0);
+            }
+        } else if sonido != 0 || banco != 0 {
+            pasar_sonido(ui.ctx(), hub, engine::MotorSel::Sample, sonido, banco);
+        }
         if r_edit.clicked() {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), if editando { -1_i32 } else { 4 }));
         }
         user_panel(ui, setter, p, hub, PanelUser::Sample, c.left() + 76.0, c.top() + 262.0);
+        cartel_sonido(ui, engine::MotorSel::Sample, pos2(c.center().x, c.top() + 190.0), c.width() - 6.0);
     }
 
     // ───────────────────────── EFFECTS ─────────────────────────
@@ -5789,20 +6064,25 @@ mod ui {
         knob_n(ui, setter, &p.pn_bright, "BRIGHT", pos2(x1, c.top() + 118.0), 28.0, false, false);
         if epiano {
             knob_n(ui, setter, &p.ep_trem_depth, "TREM", pos2(x2, c.top() + 118.0), 28.0, false, false);
-            knob_n(ui, setter, &p.ep_trem_rate, "RATE", pos2(x1, c.top() + 190.0), 28.0, false, false);
+            knob_n(ui, setter, &p.ep_trem_rate, "RATE", pos2(x1, c.top() + 180.0), 28.0, false, false);
         } else {
             knob_n(ui, setter, &p.pn_sustain, "DECAY", pos2(x2, c.top() + 118.0), 28.0, false, false);
-            knob_n(ui, setter, &p.pn_string_res, "STR RES", pos2(x1, c.top() + 190.0), 28.0, false, false);
+            knob_n(ui, setter, &p.pn_string_res, "STR RES", pos2(x1, c.top() + 180.0), 28.0, false, false);
         }
-        knob_n(ui, setter, &p.pn_touch, "TOUCH", pos2(x2, c.top() + 190.0), 28.0, false, false);
+        knob_n(ui, setter, &p.pn_touch, "TOUCH", pos2(x2, c.top() + 180.0), 28.0, false, false);
         let editando = foco_crudo(ui.ctx()) == 5;
         tip(ui, "EDIT: el LCD pasa a ser el editor de sonido del piano (filtro, saturación, trémolo/autopan, coro, EQ). Sirve para Rhodes, Wurlitzer, pianos y cualquier biblioteca. La última página guarda con nombre y categoría.");
-        let r_edit = pill(ui, Rect::from_min_size(pos2(c.left() + 82.0, c.top() + 224.0), vec2(30.0, 13.0)), if editando { Pill::Crema } else { Pill::Gris });
-        rotulo(ui, pos2(c.left() + 117.0, c.top() + 230.5), Align2::LEFT_CENTER, "EDIT", 9.5, SERIGRAFIA);
+        let r_edit = pill(ui, Rect::from_min_size(pos2(c.left() + 101.0, c.top() + 224.0), vec2(22.0, 13.0)), if editando { Pill::Crema } else { Pill::Gris });
+        rotulo(ui, pos2(c.left() + 126.0, c.top() + 230.5), Align2::LEFT_CENTER, "EDIT", 9.5, SERIGRAFIA);
+        let (sonido, banco) = perilla_select(ui, engine::MotorSel::Piano, pos2(c.left() + 87.0, c.top() + 230.0), 22.0, "PIANO SELECT: girar pasa de sonido; clic pasa de banco (clic derecho: el anterior).");
+        if sonido != 0 || banco != 0 {
+            pasar_sonido(ui.ctx(), hub, engine::MotorSel::Piano, sonido, banco);
+        }
         if r_edit.clicked() {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), if editando { -1_i32 } else { 5 }));
         }
         user_panel(ui, setter, p, hub, PanelUser::Piano, c.left() + 6.0, c.top() + 272.0);
+        cartel_sonido(ui, engine::MotorSel::Piano, pos2(c.center().x, c.top() + 190.0), c.width() - 6.0);
     }
 
     // ───────────────────────── MENÚ (ajustes finos y bibliotecas) ─────────────────────────
@@ -5948,22 +6228,36 @@ mod ui {
         let painter = ui.painter();
         painter.rect_filled(rect.expand2(vec2(2.0, 2.0)), 2.0, Color32::from_rgb(22, 8, 8));
         skin::imagen(painter, &sk.teclado73, rect, Color32::WHITE);
-        let luz_blanca = Color32::from_rgba_unmultiplied(238, 150, 40, 130);
-        let luz_negra = Color32::from_rgba_unmultiplied(240, 160, 60, 150);
+        // Tecla apretada como en los renders: suave, apenas se acorta; fuerte, además queda en sombra.
+        let fuerza = |n: u8| match keys.lit[n as usize].load(Ordering::Relaxed) {
+            0 => None,
+            v => Some(v as f32 / 127.0),
+        };
+        let hueco = Color32::from_rgb(22, 8, 8);
         for (i, (n, r, black)) in layout.iter().enumerate() {
-            if *black || !keys.lit[*n as usize].load(Ordering::Relaxed) {
-                continue;
-            }
-            // Parte baja de la tecla (debajo de las negras) y la parte alta sin pisar las negras vecinas (sus bordes reales).
-            painter.rect_filled(Rect::from_min_max(pos2(r.left() + 1.0, r.top() + bh), pos2(r.right() - 1.0, r.bottom() - 2.0)), 2.0, luz_blanca);
+            let Some(f) = fuerza(*n).filter(|_| !*black) else { continue };
+            let tinte = Color32::from_white_alpha((70.0 + 185.0 * f) as u8);
             let izq = if i > 0 && layout[i - 1].2 { (layout[i - 1].1.right() - r.left()).max(0.0) } else { 0.0 };
             let der = if i + 1 < layout.len() && layout[i + 1].2 { (r.right() - layout[i + 1].1.left()).max(0.0) } else { 0.0 };
-            painter.rect_filled(Rect::from_min_max(pos2(r.left() + izq + 1.0, r.top()), pos2(r.right() - der - 1.0, r.top() + bh)), 0.0, luz_blanca);
+            if izq == 0.0 && der == 0.0 {
+                // sin negras al lado (la última): una sola pieza, sin la raya del corte
+                skin::imagen(painter, &sk.sombra_tecla, Rect::from_min_max(pos2(r.left() + 0.5, r.top()), pos2(r.right() - 0.5, r.bottom())), tinte);
+                painter.rect_filled(Rect::from_min_max(pos2(r.left(), r.bottom() - r.height() * (0.012 + 0.014 * f)), r.right_bottom()), 0.0, hueco);
+                continue;
+            }
+            skin::imagen(painter, &sk.sombra_cuello, Rect::from_min_max(pos2(r.left() + izq + 0.5, r.top()), pos2(r.right() - der - 0.5, r.top() + bh)), tinte);
+            skin::imagen(painter, &sk.sombra_tecla, Rect::from_min_max(pos2(r.left() + 0.5, r.top() + bh), pos2(r.right() - 0.5, r.bottom())), tinte);
+            painter.rect_filled(Rect::from_min_max(pos2(r.left(), r.bottom() - r.height() * (0.012 + 0.014 * f)), r.right_bottom()), 0.0, hueco);
         }
         for (n, r, black) in &layout {
-            if *black && keys.lit[*n as usize].load(Ordering::Relaxed) {
-                painter.rect_filled(r.shrink2(vec2(1.0, 1.0)), 2.0, luz_negra);
-            }
+            let Some(f) = fuerza(*n).filter(|_| *black) else { continue };
+            // La negra baja: se redibuja un poco corrida, y con ella se corre su reflejo.
+            let baja = r.height() * (0.005 + 0.007 * f);
+            let uv = |x: f32, y: f32| ((x - rect.left()) / rect.width(), (y - rect.top()) / rect.height());
+            let (u0, v0) = uv(r.left(), r.top());
+            let (u1, v1) = uv(r.right(), r.bottom());
+            painter.rect_filled(*r, 0.0, hueco);
+            skin::imagen_parte(painter, &sk.teclado73, r.translate(vec2(0.0, baja)), u0, u1, v0, v1, Color32::from_gray((250.0 - 22.0 * f) as u8));
         }
     }
 }
