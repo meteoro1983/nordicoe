@@ -194,11 +194,11 @@ impl Banco {
     }
 
     fn abrir_con(ruta: &Path, con_audio: bool) -> Result<Banco, String> {
-        let mut f = File::open(ruta).map_err(|e| format!("no pude abrir el archivo: {e}"))?;
+        let mut f = File::open(ruta).map_err(|e| trf!("no pude abrir el archivo: {e}", "could not open the file: {e}"))?;
         let mut cab = [0u8; 12];
-        f.read_exact(&mut cab).map_err(|e| format!("archivo muy corto: {e}"))?;
+        f.read_exact(&mut cab).map_err(|e| trf!("archivo muy corto: {e}", "file too short: {e}"))?;
         if &cab[0..4] != b"RIFF" || &cab[8..12] != b"sfbk" {
-            return Err("no es un SoundFont 2 (falta RIFF/sfbk)".into());
+            return Err(tr!("no es un SoundFont 2 (falta RIFF/sfbk)", "not a SoundFont 2 (RIFF/sfbk missing)").into());
         }
         let total = u32le(&cab, 4) as u64 + 8;
         let (mut info, mut smpl, mut pdta) = (Info::default(), Vec::new(), None);
@@ -269,9 +269,9 @@ impl Banco {
                 pos += 8 + sz + (sz & 1);
             }
         }
-        let t = pdta.ok_or("el SoundFont no tiene la sección pdta")?;
+        let t = pdta.ok_or(tr!("el SoundFont no tiene la sección pdta", "the SoundFont has no pdta section"))?;
         if n_smpl == 0 || t.phdr.len() < 2 || shdr.len() < 46 * 2 {
-            return Err("el SoundFont está vacío o incompleto (¿se terminó de descargar?)".into());
+            return Err(tr!("el SoundFont está vacío o incompleto (¿se terminó de descargar?)", "the SoundFont is empty or incomplete (did it finish downloading?)").into());
         }
         let mut muestras: Vec<Muestra> = shdr
             .chunks_exact(46)

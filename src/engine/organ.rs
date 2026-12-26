@@ -279,6 +279,11 @@ impl Organ {
         self.vib.reset();
     }
 
+    /// ¿Queda alguna tecla sonando?
+    pub fn activo(&self) -> bool {
+        self.n_active > 0
+    }
+
     pub fn note_on(&mut self, note: u8) {
         let k = (note & 0x7F) as usize;
         if !self.keys[k].active {

@@ -177,6 +177,8 @@ pub struct Settings {
     pub motores: [Parte; 3],
     /// KB SPLIT: `None` = apagado (las dos Partes reciben todo el teclado).
     pub kb_split: Option<Split>,
+    /// Registración propia para debajo del split (LOWER del órgano B3). Con `None` (o sin split) hay una sola.
+    pub organ_lower: Option<[f32; organ::NUM_BARS]>,
     pub piano_sel: PianoSel,
     /// Fuente de cada motor: `false` = la síntesis propia, `true` = la biblioteca SF2 cargada en ese
     /// motor (si no hay ninguna cargada, sigue sonando la síntesis).
@@ -204,6 +206,7 @@ impl Default for Settings {
         Self {
             motores: [Parte::new(true), Parte::new(false), Parte::new(false)],
             kb_split: None,
+            organ_lower: None,
             piano_sel: PianoSel::Grand,
             organ_sf2: false,
             piano_sf2: false,
@@ -252,6 +255,8 @@ type Disparo = Option<(MotorSel, u8)>;
 
 pub struct Engine {
     organ: organ::Organ,
+    /// Segundo juego de ruedas para LOWER: suena con su propia registración.
+    organ_lo: organ::Organ,
     epiano: epiano::EPiano,
     piano: piano::Piano,
     strings: strings::Strings,
@@ -299,6 +304,7 @@ impl Engine {
     pub fn new() -> Self {
         let mut e = Self {
             organ: organ::Organ::new(),
+            organ_lo: organ::Organ::new(),
             epiano: epiano::EPiano::new(),
             piano: piano::Piano::new(),
             strings: strings::Strings::new(),
@@ -394,6 +400,7 @@ impl Engine {
     /// Reserva memoria: llamar fuera del hilo de audio (al inicializar el plugin).
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.organ.set_sample_rate(sr);
+        self.organ_lo.set_sample_rate(sr);
         self.epiano.set_sample_rate(sr);
         self.piano.set_sample_rate(sr);
         self.strings.set_sample_rate(sr);
@@ -414,6 +421,7 @@ impl Engine {
 
     pub fn reset(&mut self) {
         self.organ.reset();
+        self.organ_lo.reset();
         self.epiano.reset();
         self.piano.reset();
         self.strings.reset();
@@ -430,7 +438,10 @@ impl Engine {
 
     fn reset_motor(&mut self, m: MotorSel) {
         match m {
-            MotorSel::Organ => self.organ.reset(),
+            MotorSel::Organ => {
+                self.organ.reset();
+                self.organ_lo.reset();
+            }
             MotorSel::Piano => {
                 self.piano.reset();
                 self.epiano.reset();
@@ -558,7 +569,12 @@ impl Engine {
         }
     }
 
-    fn nota_en_motor(&mut self, m: MotorSel, note: u8, vel: f32) {
+    /// El órgano tiene LOWER propio: hay split, se eligió su registración y suena el motor B3.
+    fn con_lower(&self) -> bool {
+        self.settings.kb_split.is_some() && self.settings.organ_lower.is_some() && !self.usa_sf2[MotorSel::Organ.idx()]
+    }
+
+    fn nota_en_motor(&mut self, m: MotorSel, note: u8, vel: f32, lower: bool) {
         if let Some(mi) = Self::mezcla_idx(m) {
             let v = if m == MotorSel::Piano { touch_curve(vel, self.touch) } else { vel };
             for e in self.extras[mi].iter_mut() {
@@ -571,6 +587,7 @@ impl Engine {
             return;
         }
         match m {
+            MotorSel::Organ if lower => self.organ_lo.note_on(note),
             MotorSel::Organ => self.organ.note_on(note),
             MotorSel::Piano => {
                 let played = touch_curve(vel, self.touch);
@@ -597,7 +614,10 @@ impl Engine {
             }
         }
         match m {
-            MotorSel::Organ => self.organ.note_off(note),
+            MotorSel::Organ => {
+                self.organ.note_off(note);
+                self.organ_lo.note_off(note);
+            }
             MotorSel::Piano => {
                 self.epiano.note_off(note);
                 self.piano.note_off(note);
@@ -617,10 +637,13 @@ impl Engine {
         let motores = [MotorSel::Organ, MotorSel::Piano, MotorSel::Sample];
         for (i, motor) in motores.into_iter().enumerate() {
             let p = self.settings.motores[i];
-            let recibe = match p.zona {
-                Zona::Lo => a_lo,
-                Zona::Up => a_up,
-            };
+            // Con LOWER propio el órgano ocupa todo el teclado: cada lado con su registración.
+            let dos_manuales = motor == MotorSel::Organ && self.con_lower();
+            let recibe = dos_manuales
+                || match p.zona {
+                    Zona::Lo => a_lo,
+                    Zona::Up => a_up,
+                };
             let n = (note as i32 + 12 * p.octava.clamp(-2, 2) as i32).clamp(0, 127) as u8;
             // Volver a pulsar una tecla que ya sonaba deja las dos voces vivas (como siempre); solo se
             // suelta la anterior si cambió la octava, para no dejar una nota huérfana.
@@ -633,7 +656,7 @@ impl Engine {
             if !p.on || !recibe {
                 continue;
             }
-            self.nota_en_motor(motor, n, vel);
+            self.nota_en_motor(motor, n, vel, dos_manuales && a_lo);
             self.disparadas[note as usize & 127][i] = Some((motor, n));
         }
     }
@@ -650,6 +673,7 @@ impl Engine {
 
     pub fn all_notes_off(&mut self) {
         self.organ.all_notes_off();
+        self.organ_lo.all_notes_off();
         self.epiano.all_notes_off();
         self.piano.all_notes_off();
         self.strings.all_notes_off();
@@ -690,6 +714,8 @@ impl Engine {
 
     /// PANIC: corta todas las notas y vacía las colas de los efectos.
     pub fn panic(&mut self) {
+        // Primero el pedal: si quedó «apretado», las notas seguirían sostenidas.
+        self.sustain(false);
         self.all_notes_off();
         self.fx.reset();
     }
@@ -738,6 +764,13 @@ impl Engine {
                     self.samplers[0].render(bl, br);
                 } else {
                     self.organ.render(&s.organ, bl, br);
+                    if s.organ_lower.is_some() || self.organ_lo.activo() {
+                        // La percusión es solo del manual de arriba, como en el Hammond.
+                        let mut abajo = s.organ;
+                        abajo.drawbars = s.organ_lower.unwrap_or(s.organ.drawbars);
+                        abajo.perc_on = false;
+                        self.organ_lo.render(&abajo, bl, br);
+                    }
                 }
                 let a = s.capas[2][0].clamp(0.0, 1.0);
                 if a != 1.0 {
@@ -1207,6 +1240,25 @@ mod tests {
         let mut s = Settings::parts(true, true, false);
         s.piano.level = 0.0;
         assert!((nivel_de(&s, 60) - org).abs() < 0.05 * org, "piano a cero = solo órgano");
+    }
+
+    #[test]
+    fn con_split_el_organo_tiene_registracion_propia_abajo() {
+        let nivel = |lower: Option<[f32; organ::NUM_BARS]>, nota: u8| {
+            let mut s = Settings::parts(true, false, false);
+            s.kb_split = Some(Split::C4);
+            s.organ_lower = lower;
+            let mut e = Engine::new();
+            e.set_sample_rate(48_000.0);
+            e.render(&s, &mut [0.0; 64], &mut [0.0; 64]);
+            e.note_on(nota, 0.8);
+            let (mut l, mut r) = (vec![0.0_f32; 9600], vec![0.0_f32; 9600]);
+            e.render(&s, &mut l, &mut r);
+            l.iter().map(|x| x.abs()).sum::<f32>()
+        };
+        let mudo = Some([0.0; organ::NUM_BARS]);
+        assert!(nivel(mudo, 48) < nivel(None, 48) * 0.3, "abajo tiene que usar la registración LOWER");
+        assert!(nivel(mudo, 72) > nivel(None, 72) * 0.7, "arriba sigue con las barras");
     }
 
     #[test]

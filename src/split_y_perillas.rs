@@ -23,17 +23,17 @@ fn pulsar_split(ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, v
 /// MENU > SPLIT: activar o desactivar el split del teclado.
 fn g_menu_split(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, a: &mut Cur) {
     let si = opcion_split::habilitado();
-    g_seccion(ui, a, "SPLIT DEL TECLADO");
-    if g_texto(ui, a, "SPLIT", if si { "ACTIVADO" } else { "DESACTIVADO" }, "Desactivado para grabar en un DAW; activado para tocar en vivo con el teclado partido.") {
+    g_seccion(ui, a, tr!("SPLIT DEL TECLADO", "KEYBOARD SPLIT"));
+    if g_texto(ui, a, "SPLIT", if si { tr!("ACTIVADO", "ENABLED") } else { tr!("DESACTIVADO", "DISABLED") }, tr!("Desactivado para grabar en un DAW; activado para tocar en vivo con el teclado partido.", "Disabled to record in a DAW; enabled to play live with a split keyboard.")) {
         opcion_split::fijar(!si);
         if si {
             set_enum(setter, &p.kb_split, SplitChoice::Off);
         }
     }
     let texto = if si {
-        "EN VIVO: cada panel va a LO o UP con ZONE SELECT y KBD SPLIT elige dónde se parte el teclado."
+        tr!("EN VIVO: cada panel va a LO o UP con ZONE SELECT y KBD SPLIT elige dónde se parte el teclado.", "LIVE: each panel goes to LO or UP with ZONE SELECT and KBD SPLIT chooses where the keyboard splits.")
     } else {
-        "PARA GRABAR: ZONE SELECT es solo ON / OFF y cada sonido usa todo el teclado."
+        tr!("PARA GRABAR: ZONE SELECT es solo ON / OFF y cada sonido usa todo el teclado.", "FOR RECORDING: ZONE SELECT is just ON / OFF and each sound uses the whole keyboard.")
     };
     let g = ui.painter().layout(texto.to_string(), skin::f_lcd(20.0), DISPLAY_INK, a.w - 12.0);
     ui.painter().galley(pos2(a.x + 6.0, a.y + 10.0), g, DISPLAY_INK);
@@ -120,7 +120,7 @@ struct SonidoPedido {
     cargado: bool,
 }
 
-const ESPERA_CARGA_S: f64 = 0.4;
+const ESPERA_CARGA_S: f64 = 0.25;
 
 fn id_pedido(motor: engine::MotorSel) -> egui::Id {
     egui::Id::new(("sonido-pedido", motor as u8))
@@ -183,18 +183,40 @@ fn cargar_pedidos(ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams,
     }
 }
 
-/// Cartel con el sonido elegido (banco, número y nombre), centrado en `centro`.
-fn cartel_sonido(ui: &egui::Ui, motor: engine::MotorSel, centro: egui::Pos2, ancho: f32) {
-    let Some(x) = pedido_de(ui.ctx(), motor) else { return };
-    let r = Rect::from_center_size(centro, vec2(ancho, 46.0));
-    let pn = ui.painter();
-    pn.rect_filled(r, 4.0, DISPLAY_BG);
-    pn.rect_stroke(r, 4.0, Stroke::new(1.5_f32, DISPLAY_INK), egui::StrokeKind::Inside);
-    let pn = pn.with_clip_rect(r.shrink(3.0));
-    let estado = if x.cargado { "cargando…" } else { "soltá para cargar" };
-    pn.text(pos2(r.center().x, r.top() + 10.0), Align2::CENTER_CENTER, format!("{} {}/{}", x.banco, x.indice + 1, x.total), skin::f_px(10.0), DISPLAY_INK);
-    pn.text(pos2(r.center().x, r.top() + 23.0), Align2::CENTER_CENTER, &x.nombre, skin::f_px_b(11.0), Color32::WHITE);
-    pn.text(pos2(r.center().x, r.top() + 36.0), Align2::CENTER_CENTER, estado, skin::f_px(9.0), DISPLAY_INK.linear_multiply(0.6));
+/// El sonido que se está eligiendo ahora con una perilla (el último tocado).
+fn pedido_vivo(ctx: &egui::Context) -> Option<(engine::MotorSel, SonidoPedido)> {
+    [engine::MotorSel::Organ, engine::MotorSel::Piano, engine::MotorSel::Sample]
+        .into_iter()
+        .filter_map(|m| pedido_de(ctx, m).map(|x| (m, x)))
+        .max_by(|a, b| a.1.t.total_cmp(&b.1.t))
+}
+
+/// La pantalla mientras se gira: banco y número arriba, y los sonidos vecinos con el elegido resaltado.
+fn lcd_girando(ui: &egui::Ui, hub: &Arc<hub::Hub>, rect: Rect, motor: engine::MotorSel, x: &SonidoPedido) {
+    let pn = ui.painter().with_clip_rect(rect.shrink(1.0));
+    let k = rect.height() / 99.0;
+    let nombre = match motor {
+        engine::MotorSel::Organ => "ORGAN",
+        engine::MotorSel::Piano => "PIANO",
+        engine::MotorSel::Sample => "SAMPLE",
+    };
+    pn.text(pos2(rect.left() + 6.0 * k, rect.top() + 3.0 * k), Align2::LEFT_TOP, format!("{nombre} · {}", x.banco), skin::f_px_b(11.0 * k), DISPLAY_INK);
+    pn.text(pos2(rect.right() - 6.0 * k, rect.top() + 3.0 * k), Align2::RIGHT_TOP, format!("{}/{}", x.indice + 1, x.total), skin::f_px(10.0 * k), DISPLAY_INK);
+    let ops = hub.opciones(motor);
+    let n = ops.len() as i32;
+    let visibles = 5.min(n);
+    let desde = (x.indice as i32 - visibles / 2).clamp(0, (n - visibles).max(0));
+    for f in 0..visibles {
+        let j = (desde + f) as usize;
+        let fila = Rect::from_min_size(pos2(rect.left() + 3.0 * k, rect.top() + (19.0 + 15.5 * f as f32) * k), vec2(rect.width() - 6.0 * k, 15.0 * k));
+        let elegido = j == x.indice;
+        if elegido {
+            pn.rect_filled(fila, 1.0, DISPLAY_INK);
+        }
+        let texto = ops[j].2.rsplit("__").next().unwrap_or_default().to_string();
+        let tinta = if elegido { DISPLAY_BG } else { DISPLAY_INK.linear_multiply(0.75) };
+        pn.with_clip_rect(fila).text(pos2(fila.left() + 3.0 * k, fila.center().y), Align2::LEFT_CENTER, texto, skin::f_px_b(11.0 * k), tinta);
+    }
 }
 
 /// Lo que la mano hizo sobre una perilla SELECT: pasos de sonido (arrastre o rueda) o de banco (clic / clic derecho).

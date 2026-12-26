@@ -2,6 +2,8 @@
 //! inspirada en la disposición de un Nord Electro, en `ui`.
 
 #[cfg(windows)]
+#[macro_use]
+mod idioma;
 mod captura;
 mod engine;
 mod hub;
@@ -142,6 +144,8 @@ pub struct Keys {
     vel: Vec<AtomicU8>,
     /// Fuerza (0 = suelta) con la que se ve apretada cada tecla.
     lit: Vec<AtomicU8>,
+    /// Cuenta los mensajes MIDI que entran: la interfaz hace parpadear el LED MIDI cuando cambia.
+    midi: std::sync::atomic::AtomicU32,
     /// El Leslie está en (o yendo a) rápido: lo cambia la rueda de modulación, así que la
     /// interfaz lo lee del audio para mostrarlo.
     fast: AtomicBool,
@@ -154,6 +158,7 @@ pub struct Keys {
 impl Keys {
     fn new() -> Self {
         Self {
+            midi: std::sync::atomic::AtomicU32::new(0),
             fast: AtomicBool::new(false),
             auto_gain_cdb: std::sync::atomic::AtomicI32::new(0),
             panic: AtomicBool::new(false),
@@ -201,6 +206,9 @@ struct NordicoeParams {
     sample_sust: BoolParam,
     #[id = "kb_split"]
     kb_split: EnumParam<SplitChoice>,
+    /// Registración clásica para debajo del split (0 = sin LOWER propio).
+    #[id = "organ_lower"]
+    organ_lower: IntParam,
 
     // Bibliotecas SF2: fuente de cada motor y panel del Sample Synth (DYNAMICS, FILTER VEL, ATTACK, DECAY/RELEASE)
     #[id = "organ_sf2"]
@@ -689,26 +697,27 @@ impl Default for NordicoeParams {
             },
             gain: db_gain_param("Master", -3.0, -40.0, 6.0).with_smoother(SmoothingStyle::Logarithmic(30.0)),
 
-            organ_on: BoolParam::new("Órgano: on", true),
-            organ_zone: EnumParam::new("Órgano: zona", ZonaChoice::Lo),
-            organ_oct: IntParam::new("Órgano: octava", 0, IntRange::Linear { min: -2, max: 2 }),
-            organ_sust: BoolParam::new("Órgano: pedal de sustain", true),
+            organ_on: BoolParam::new(tr!("Órgano: on", "Organ: on"), true),
+            organ_zone: EnumParam::new(tr!("Órgano: zona", "Organ: zone"), ZonaChoice::Lo),
+            organ_oct: IntParam::new(tr!("Órgano: octava", "Organ: octave"), 0, IntRange::Linear { min: -2, max: 2 }),
+            organ_sust: BoolParam::new(tr!("Órgano: pedal de sustain", "Organ: sustain pedal"), true),
             piano_on: BoolParam::new("Piano: on", false),
-            piano_zone: EnumParam::new("Piano: zona", ZonaChoice::Lo),
-            piano_oct: IntParam::new("Piano: octava", 0, IntRange::Linear { min: -2, max: 2 }),
-            piano_sust: BoolParam::new("Piano: pedal de sustain", true),
+            piano_zone: EnumParam::new(tr!("Piano: zona", "Piano: zone"), ZonaChoice::Lo),
+            piano_oct: IntParam::new(tr!("Piano: octava", "Piano: octave"), 0, IntRange::Linear { min: -2, max: 2 }),
+            piano_sust: BoolParam::new(tr!("Piano: pedal de sustain", "Piano: sustain pedal"), true),
             sample_on: BoolParam::new("Sample: on", false),
-            sample_zone: EnumParam::new("Sample: zona", ZonaChoice::Lo),
-            sample_oct: IntParam::new("Sample: octava", 0, IntRange::Linear { min: -2, max: 2 }),
-            sample_sust: BoolParam::new("Sample: pedal de sustain", true),
+            sample_zone: EnumParam::new(tr!("Sample: zona", "Sample: zone"), ZonaChoice::Lo),
+            sample_oct: IntParam::new(tr!("Sample: octava", "Sample: octave"), 0, IntRange::Linear { min: -2, max: 2 }),
+            sample_sust: BoolParam::new(tr!("Sample: pedal de sustain", "Sample: sustain pedal"), true),
             kb_split: EnumParam::new("KB split", SplitChoice::Off),
+            organ_lower: IntParam::new(tr!("Órgano: LOWER", "Organ: LOWER"), 0, IntRange::Linear { min: 0, max: 9 }),
 
-            organ_sf2: BoolParam::new("Órgano: usar biblioteca", false),
-            piano_sf2: BoolParam::new("Piano: usar biblioteca", true),
-            sample_sf2: BoolParam::new("Sample: usar biblioteca", false),
+            organ_sf2: BoolParam::new(tr!("Órgano: usar biblioteca", "Organ: use library"), false),
+            piano_sf2: BoolParam::new(tr!("Piano: usar biblioteca", "Piano: use library"), true),
+            sample_sf2: BoolParam::new(tr!("Sample: usar biblioteca", "Sample: use library"), false),
             ss_dyn: IntParam::new("Sample: dynamics", 3, IntRange::Linear { min: 0, max: 3 }),
             ss_fvel: BoolParam::new("Sample: filter vel", false),
-            ss_skip: BoolParam::new("Sample: sin ataque", false),
+            ss_skip: BoolParam::new(tr!("Sample: sin ataque", "Sample: no attack"), false),
             ss_att: unit_param("Sample: attack", 0.0),
             // 0,5 (las 12 en punto) = sustain; a la izquierda decae, a la derecha alarga la caída al soltar.
             ss_dr: unit_param("Sample: decay/release", 0.5),
@@ -721,7 +730,7 @@ impl Default for NordicoeParams {
             lib_sample_c: Arc::new(Mutex::new(String::new())),
             apr: Arc::new(midi_learn::Aprendiz::nuevo()),
 
-            organ_level: db_gain_param("Órgano: nivel", 0.0, -24.0, 6.0),
+            organ_level: db_gain_param(tr!("Órgano: nivel", "Organ: level"), 0.0, -24.0, 6.0),
             db16: drawbar_param("16'", d.organ.drawbars[0] * 8.0),
             db5_3: drawbar_param("5 1/3'", d.organ.drawbars[1] * 8.0),
             db8: drawbar_param("8'", d.organ.drawbars[2] * 8.0),
@@ -732,177 +741,177 @@ impl Default for NordicoeParams {
             db1_1_3: drawbar_param("1 1/3'", d.organ.drawbars[7] * 8.0),
             db1: drawbar_param("1'", d.organ.drawbars[8] * 8.0),
             vib_on: BoolParam::new("Vibrato", false),
-            vib_mode: EnumParam::new("Vibrato: modo", VibMode::C3),
-            perc_on: BoolParam::new("Percusión", d.organ.perc_on),
-            perc_third: BoolParam::new("Percusión 3ª", d.organ.perc_third),
-            perc_fast: BoolParam::new("Percusión rápida", d.organ.perc_fast),
-            perc_soft: BoolParam::new("Percusión suave", d.organ.perc_soft),
+            vib_mode: EnumParam::new(tr!("Vibrato: modo", "Vibrato: mode"), VibMode::C3),
+            perc_on: BoolParam::new(tr!("Percusión", "Percussion"), d.organ.perc_on),
+            perc_third: BoolParam::new(tr!("Percusión 3ª", "Percussion 3rd"), d.organ.perc_third),
+            perc_fast: BoolParam::new(tr!("Percusión rápida", "Fast percussion"), d.organ.perc_fast),
+            perc_soft: BoolParam::new(tr!("Percusión suave", "Soft percussion"), d.organ.perc_soft),
             click: unit_param("Click", d.organ.click),
-            leakage: unit_param("Fuga", d.organ.leakage),
+            leakage: unit_param(tr!("Fuga", "Leakage"), d.organ.leakage),
             rotary: EnumParam::new("Leslie", RotaryChoice::Slow),
-            leslie_spread: unit_param("Leslie: separación de micrófonos", d.fx.mic_spread),
-            leslie_doppler: unit_param("Leslie: Doppler", d.fx.doppler),
-            leslie_dry: unit_param("Leslie: fuga del seco", d.fx.dry_leak),
-            leslie_horn_eq: FloatParam::new("Leslie: brillo de bocina", d.fx.horn_eq, FloatRange::Linear { min: -1.0, max: 1.0 })
+            leslie_spread: unit_param(tr!("Leslie: separación de micrófonos", "Leslie: mic spread"), d.fx.mic_spread),
+            leslie_doppler: unit_param(tr!("Leslie: Doppler", "Leslie: Doppler"), d.fx.doppler),
+            leslie_dry: unit_param(tr!("Leslie: fuga del seco", "Leslie: dry leak"), d.fx.dry_leak),
+            leslie_horn_eq: FloatParam::new(tr!("Leslie: brillo de bocina", "Leslie: horn brightness"), d.fx.horn_eq, FloatRange::Linear { min: -1.0, max: 1.0 })
                 .with_value_to_string(formatters::v2s_f32_rounded(2)),
-            fx_drive: unit_param("Saturación", d.fx.drive),
-            fx_tone: unit_param("Tono", d.fx.tone),
+            fx_drive: unit_param(tr!("Saturación", "Saturation"), d.fx.drive),
+            fx_tone: unit_param(tr!("Tono", "Tone"), d.fx.tone),
 
-            piano_level: db_gain_param("Piano: nivel", 0.0, -24.0, 6.0),
-            piano_sel: EnumParam::new("Piano: tipo", PianoChoice::Grand),
-            ep_kind: EnumParam::new("E. Piano: modelo", EpKind::Rhodes),
-            pn_bright: unit_param("Piano: brillo", d.piano.brightness),
-            pn_sustain: FloatParam::new("Piano: duración", d.piano.sustain_time, FloatRange::Linear { min: 0.5, max: 1.6 })
+            piano_level: db_gain_param(tr!("Piano: nivel", "Piano: level"), 0.0, -24.0, 6.0),
+            piano_sel: EnumParam::new(tr!("Piano: tipo", "Piano: type"), PianoChoice::Grand),
+            ep_kind: EnumParam::new(tr!("E. Piano: modelo", "E. Piano: model"), EpKind::Rhodes),
+            pn_bright: unit_param(tr!("Piano: brillo", "Piano: brightness"), d.piano.brightness),
+            pn_sustain: FloatParam::new(tr!("Piano: duración", "Piano: decay"), d.piano.sustain_time, FloatRange::Linear { min: 0.5, max: 1.6 })
                 .with_value_to_string(formatters::v2s_f32_rounded(2)),
             // 0,5 = nivel normal de la resonancia por simpatía (el motor la duplica: 0..2).
-            pn_string_res: unit_param("Piano: resonancia de cuerdas", 0.5),
-            pn_long_release: BoolParam::new("Piano: release largo", d.piano.long_release),
-            pn_touch: unit_param("Piano: toque", d.piano.touch),
-            ep_trem_depth: unit_param("Trémolo", 0.3),
-            ep_trem_rate: FloatParam::new("Trémolo: velocidad", d.epiano.tremolo_rate, FloatRange::Linear { min: 0.5, max: 10.0 })
+            pn_string_res: unit_param(tr!("Piano: resonancia de cuerdas", "Piano: string resonance"), 0.5),
+            pn_long_release: BoolParam::new(tr!("Piano: release largo", "Piano: long release"), d.piano.long_release),
+            pn_touch: unit_param(tr!("Piano: toque", "Piano: touch"), d.piano.touch),
+            ep_trem_depth: unit_param(tr!("Trémolo", "Tremolo"), 0.3),
+            ep_trem_rate: FloatParam::new(tr!("Trémolo: velocidad", "Tremolo: speed"), d.epiano.tremolo_rate, FloatRange::Linear { min: 0.5, max: 10.0 })
                 .with_unit(" Hz"),
 
-            strings_level: db_gain_param("Cuerdas: nivel", 0.0, -24.0, 6.0),
-            strings_sel: EnumParam::new("Cuerdas: tipo", StringsChoice::Ensemble),
-            st_attack: seconds_param("Ataque", d.strings.attack, 0.01, 3.0),
-            st_release: seconds_param("Suelta", d.strings.release, 0.05, 4.0),
-            st_bright: unit_param("Brillo", d.strings.bright),
+            strings_level: db_gain_param(tr!("Cuerdas: nivel", "Strings: level"), 0.0, -24.0, 6.0),
+            strings_sel: EnumParam::new(tr!("Cuerdas: tipo", "Strings: type"), StringsChoice::Ensemble),
+            st_attack: seconds_param(tr!("Ataque", "Attack"), d.strings.attack, 0.01, 3.0),
+            st_release: seconds_param(tr!("Suelta", "Release"), d.strings.release, 0.05, 4.0),
+            st_bright: unit_param(tr!("Brillo", "Brightness"), d.strings.bright),
             st_ensemble: unit_param("Ensemble", d.strings.ensemble),
-            mp_cut: unit_param("Piano: Corte", d.mold_piano.corte),
-            mp_reso: unit_param("Piano: Resonancia", d.mold_piano.reso),
-            mp_drive: unit_param("Piano: Saturación", d.mold_piano.drive),
-            mp_trem: unit_param("Piano: Trémolo", d.mold_piano.trem),
-            mp_tvel: unit_param("Piano: Trémolo velocidad", d.mold_piano.trem_vel),
+            mp_cut: unit_param(tr!("Piano: Corte", "Piano: Cutoff"), d.mold_piano.corte),
+            mp_reso: unit_param(tr!("Piano: Resonancia", "Piano: Resonance"), d.mold_piano.reso),
+            mp_drive: unit_param(tr!("Piano: Saturación", "Piano: Saturation"), d.mold_piano.drive),
+            mp_trem: unit_param(tr!("Piano: Trémolo", "Piano: Tremolo"), d.mold_piano.trem),
+            mp_tvel: unit_param(tr!("Piano: Trémolo velocidad", "Piano: Tremolo speed"), d.mold_piano.trem_vel),
             mp_pan: unit_param("Piano: Autopan", d.mold_piano.pan),
-            mp_coro: unit_param("Piano: Coro", d.mold_piano.coro),
-            mp_eqlo: eq_unit_param("Piano: EQ graves", d.mold_piano.eq_lo),
-            mp_eqhi: eq_unit_param("Piano: EQ agudos", d.mold_piano.eq_hi),
-            ms_cut: unit_param("Sample: Corte", d.mold_sample.corte),
-            ms_reso: unit_param("Sample: Resonancia", d.mold_sample.reso),
-            ms_drive: unit_param("Sample: Saturación", d.mold_sample.drive),
-            ms_trem: unit_param("Sample: Trémolo", d.mold_sample.trem),
-            ms_tvel: unit_param("Sample: Trémolo velocidad", d.mold_sample.trem_vel),
+            mp_coro: unit_param(tr!("Piano: Coro", "Piano: Chorus"), d.mold_piano.coro),
+            mp_eqlo: eq_unit_param(tr!("Piano: EQ graves", "Piano: EQ low"), d.mold_piano.eq_lo),
+            mp_eqhi: eq_unit_param(tr!("Piano: EQ agudos", "Piano: EQ high"), d.mold_piano.eq_hi),
+            ms_cut: unit_param(tr!("Sample: Corte", "Sample: Cutoff"), d.mold_sample.corte),
+            ms_reso: unit_param(tr!("Sample: Resonancia", "Sample: Resonance"), d.mold_sample.reso),
+            ms_drive: unit_param(tr!("Sample: Saturación", "Sample: Saturation"), d.mold_sample.drive),
+            ms_trem: unit_param(tr!("Sample: Trémolo", "Sample: Tremolo"), d.mold_sample.trem),
+            ms_tvel: unit_param(tr!("Sample: Trémolo velocidad", "Sample: Tremolo speed"), d.mold_sample.trem_vel),
             ms_pan: unit_param("Sample: Autopan", d.mold_sample.pan),
-            ms_coro: unit_param("Sample: Coro", d.mold_sample.coro),
-            ms_eqlo: eq_unit_param("Sample: EQ graves", d.mold_sample.eq_lo),
-            ms_eqhi: eq_unit_param("Sample: EQ agudos", d.mold_sample.eq_hi),
-            og_pnorm: unit_param("Órgano: percusión nivel NORMAL", d.organ.perc_norm),
-            og_psoft: unit_param("Órgano: percusión nivel SOFT", d.organ.perc_soft_lvl),
-            og_pfast: unit_param("Órgano: percusión tiempo rápido", d.organ.perc_fast_t),
-            og_pslow: unit_param("Órgano: percusión tiempo lento", d.organ.perc_slow_t),
-            og_pdrop: BoolParam::new("Órgano: la percusión anula el 1'", d.organ.perc_drop),
-            og_cklen: unit_param("Órgano: duración del click", d.organ.click_len),
-            og_ckcol: unit_param("Órgano: color del click", d.organ.click_color),
-            og_sptype: IntParam::new("Órgano: tipo de resorte", 0, IntRange::Linear { min: 0, max: 2 }),
-            og_cab: unit_param("Órgano: gabinete medido (CAB IR)", d.fx.cab_ir),
-            og_percloss: unit_param("Órgano: pérdida con percusión", d.organ.perc_loss),
-            og_shape: unit_param("Órgano: forma del generador", d.organ.gen_shape),
-            og_cond: unit_param("Órgano: condición del generador", d.organ.gen_cond),
-            og_xtalk: unit_param("Órgano: crosstalk", d.organ.crosstalk),
-            og_bounce: unit_param("Órgano: rebote de contactos", d.organ.bounce),
-            og_relclk: unit_param("Órgano: click de suelta", d.organ.rel_click),
-            og_spring: unit_param("Órgano: resorte", d.fx.spring),
-            og_spdec: unit_param("Órgano: resorte duración", d.fx.spring_decay),
-            sy_wave: IntParam::new("Synth: onda", d.synth.wave as i32, IntRange::Linear { min: 0, max: engine::synth::ONDAS.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::ONDAS[v as usize].to_string())),
-            sy_ctrl: diez_param("Synth: timbre", d.synth.ctrl),
-            sy_coarse: paso_param("Synth: semitonos", d.synth.coarse, 24.0, " semi"),
+            ms_coro: unit_param(tr!("Sample: Coro", "Sample: Chorus"), d.mold_sample.coro),
+            ms_eqlo: eq_unit_param(tr!("Sample: EQ graves", "Sample: EQ low"), d.mold_sample.eq_lo),
+            ms_eqhi: eq_unit_param(tr!("Sample: EQ agudos", "Sample: EQ high"), d.mold_sample.eq_hi),
+            og_pnorm: unit_param(tr!("Órgano: percusión nivel NORMAL", "Organ: percussion level NORMAL"), d.organ.perc_norm),
+            og_psoft: unit_param(tr!("Órgano: percusión nivel SOFT", "Organ: percussion level SOFT"), d.organ.perc_soft_lvl),
+            og_pfast: unit_param(tr!("Órgano: percusión tiempo rápido", "Organ: percussion fast time"), d.organ.perc_fast_t),
+            og_pslow: unit_param(tr!("Órgano: percusión tiempo lento", "Organ: percussion slow time"), d.organ.perc_slow_t),
+            og_pdrop: BoolParam::new(tr!("Órgano: la percusión anula el 1'", "Organ: percussion mutes the 1'"), d.organ.perc_drop),
+            og_cklen: unit_param(tr!("Órgano: duración del click", "Organ: click length"), d.organ.click_len),
+            og_ckcol: unit_param(tr!("Órgano: color del click", "Organ: click color"), d.organ.click_color),
+            og_sptype: IntParam::new(tr!("Órgano: tipo de resorte", "Organ: spring type"), 0, IntRange::Linear { min: 0, max: 2 }),
+            og_cab: unit_param(tr!("Órgano: gabinete medido (CAB IR)", "Organ: measured cabinet (CAB IR)"), d.fx.cab_ir),
+            og_percloss: unit_param(tr!("Órgano: pérdida con percusión", "Organ: percussion loudness loss"), d.organ.perc_loss),
+            og_shape: unit_param(tr!("Órgano: forma del generador", "Organ: generator shape"), d.organ.gen_shape),
+            og_cond: unit_param(tr!("Órgano: condición del generador", "Organ: generator condition"), d.organ.gen_cond),
+            og_xtalk: unit_param(tr!("Órgano: crosstalk", "Organ: crosstalk"), d.organ.crosstalk),
+            og_bounce: unit_param(tr!("Órgano: rebote de contactos", "Organ: contact bounce"), d.organ.bounce),
+            og_relclk: unit_param(tr!("Órgano: click de suelta", "Organ: release click"), d.organ.rel_click),
+            og_spring: unit_param(tr!("Órgano: resorte", "Organ: spring"), d.fx.spring),
+            og_spdec: unit_param(tr!("Órgano: resorte duración", "Organ: spring decay"), d.fx.spring_decay),
+            sy_wave: IntParam::new(tr!("Synth: onda", "Synth: wave"), d.synth.wave as i32, IntRange::Linear { min: 0, max: engine::synth::ONDAS.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::ONDAS[v as usize].to_string())),
+            sy_ctrl: diez_param(tr!("Synth: timbre", "Synth: timbre"), d.synth.ctrl),
+            sy_coarse: paso_param(tr!("Synth: semitonos", "Synth: semitones"), d.synth.coarse, 24.0, " semi"),
             sy_fine: paso_param("Synth: cents", d.synth.fine, 50.0, " cent"),
-            sy_oatt: env_param("Synth: osc ataque", d.synth.osc_attack, false),
-            sy_odec: env_param("Synth: osc caída", d.synth.osc_decay, true),
-            sy_orel: env_param("Synth: osc suelta", d.synth.osc_release, false),
-            sy_oamt: paso_param("Synth: osc envolvente", d.synth.osc_amount * 100.0, 100.0, " %"),
-            sy_opitch: BoolParam::new("Synth: envolvente a la altura", d.synth.osc_to_pitch),
-            sy_ftype: IntParam::new("Synth: tipo de filtro", d.synth.filter as i32, IntRange::Linear { min: 0, max: 5 }).with_value_to_string(Arc::new(|v| engine::synth::FILTROS[v as usize].to_string())),
-            sy_cutoff: corte_param("Synth: corte", d.synth.cutoff),
-            sy_reso: diez_param("Synth: resonancia", d.synth.reso),
-            sy_track: IntParam::new("Synth: seguimiento", d.synth.track as i32, IntRange::Linear { min: 0, max: 3 }).with_value_to_string(Arc::new(|v| engine::synth::SEGUIMIENTO[v as usize].to_string())),
+            sy_oatt: env_param(tr!("Synth: osc ataque", "Synth: osc attack"), d.synth.osc_attack, false),
+            sy_odec: env_param(tr!("Synth: osc caída", "Synth: osc decay"), d.synth.osc_decay, true),
+            sy_orel: env_param(tr!("Synth: osc suelta", "Synth: osc release"), d.synth.osc_release, false),
+            sy_oamt: paso_param(tr!("Synth: osc envolvente", "Synth: osc envelope"), d.synth.osc_amount * 100.0, 100.0, " %"),
+            sy_opitch: BoolParam::new(tr!("Synth: envolvente a la altura", "Synth: envelope to pitch"), d.synth.osc_to_pitch),
+            sy_ftype: IntParam::new(tr!("Synth: tipo de filtro", "Synth: filter type"), d.synth.filter as i32, IntRange::Linear { min: 0, max: 5 }).with_value_to_string(Arc::new(|v| engine::synth::FILTROS[v as usize].to_string())),
+            sy_cutoff: corte_param(tr!("Synth: corte", "Synth: cutoff"), d.synth.cutoff),
+            sy_reso: diez_param(tr!("Synth: resonancia", "Synth: resonance"), d.synth.reso),
+            sy_track: IntParam::new(tr!("Synth: seguimiento", "Synth: key tracking"), d.synth.track as i32, IntRange::Linear { min: 0, max: 3 }).with_value_to_string(Arc::new(|v| engine::synth::SEGUIMIENTO[v as usize].to_string())),
             sy_drive: IntParam::new("Synth: drive", d.synth.drive as i32, IntRange::Linear { min: 0, max: 3 }),
-            sy_famt: diez_param("Synth: filtro envolvente", d.synth.filter_amount),
-            sy_fatt: env_param("Synth: filtro ataque", d.synth.filter_attack, false),
-            sy_fdec: env_param("Synth: filtro caída", d.synth.filter_decay, true),
-            sy_frel: env_param("Synth: filtro suelta", d.synth.filter_release, false),
-            sy_fvel: BoolParam::new("Synth: fuerza al filtro", d.synth.filter_vel),
-            sy_aatt: env_param("Synth: ataque", d.synth.amp_attack, false),
-            sy_adec: env_param("Synth: caída", d.synth.amp_decay, true),
-            sy_arel: env_param("Synth: suelta", d.synth.amp_release, false),
-            sy_avel: IntParam::new("Synth: fuerza al volumen", d.synth.amp_vel as i32, IntRange::Linear { min: 0, max: 3 }),
-            sy_lfot: IntParam::new("Synth: LFO destino", d.synth.lfo_target as i32, IntRange::Linear { min: 0, max: engine::synth::LFO_DESTINOS.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::LFO_DESTINOS[v as usize].to_string())),
-            sy_lfos: IntParam::new("Synth: LFO forma", d.synth.lfo_shape as i32, IntRange::Linear { min: 0, max: engine::synth::LFO_FORMAS.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::LFO_FORMAS[v as usize].to_string())),
-            sy_lfor: FloatParam::new("Synth: LFO velocidad", d.synth.lfo_rate, FloatRange::Skewed { min: 0.05, max: 20.0, factor: FloatRange::skew_factor(-1.6) }).with_value_to_string(Arc::new(|v| format!("{v:.2} Hz"))),
-            sy_lfoa: diez_param("Synth: LFO cantidad", d.synth.lfo_amount),
+            sy_famt: diez_param(tr!("Synth: filtro envolvente", "Synth: filter envelope"), d.synth.filter_amount),
+            sy_fatt: env_param(tr!("Synth: filtro ataque", "Synth: filter attack"), d.synth.filter_attack, false),
+            sy_fdec: env_param(tr!("Synth: filtro caída", "Synth: filter decay"), d.synth.filter_decay, true),
+            sy_frel: env_param(tr!("Synth: filtro suelta", "Synth: filter release"), d.synth.filter_release, false),
+            sy_fvel: BoolParam::new(tr!("Synth: fuerza al filtro", "Synth: velocity to filter"), d.synth.filter_vel),
+            sy_aatt: env_param(tr!("Synth: ataque", "Synth: attack"), d.synth.amp_attack, false),
+            sy_adec: env_param(tr!("Synth: caída", "Synth: decay"), d.synth.amp_decay, true),
+            sy_arel: env_param(tr!("Synth: suelta", "Synth: release"), d.synth.amp_release, false),
+            sy_avel: IntParam::new(tr!("Synth: fuerza al volumen", "Synth: velocity to volume"), d.synth.amp_vel as i32, IntRange::Linear { min: 0, max: 3 }),
+            sy_lfot: IntParam::new(tr!("Synth: LFO destino", "Synth: LFO target"), d.synth.lfo_target as i32, IntRange::Linear { min: 0, max: engine::synth::LFO_DESTINOS.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::LFO_DESTINOS[v as usize].to_string())),
+            sy_lfos: IntParam::new(tr!("Synth: LFO forma", "Synth: LFO shape"), d.synth.lfo_shape as i32, IntRange::Linear { min: 0, max: engine::synth::LFO_FORMAS.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::LFO_FORMAS[v as usize].to_string())),
+            sy_lfor: FloatParam::new(tr!("Synth: LFO velocidad", "Synth: LFO rate"), d.synth.lfo_rate, FloatRange::Skewed { min: 0.05, max: 20.0, factor: FloatRange::skew_factor(-1.6) }).with_value_to_string(Arc::new(|v| format!("{v:.2} Hz"))),
+            sy_lfoa: diez_param(tr!("Synth: LFO cantidad", "Synth: LFO amount"), d.synth.lfo_amount),
             sy_vibm: IntParam::new("Synth: vibrato", d.synth.vib_mode as i32, IntRange::Linear { min: 0, max: engine::synth::VIB_MODOS.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::VIB_MODOS[v as usize].to_string())),
-            sy_vibr: FloatParam::new("Synth: vibrato velocidad", d.synth.vib_rate, FloatRange::Linear { min: 3.0, max: 9.0 }).with_value_to_string(Arc::new(|v| format!("{v:.1} Hz"))),
-            sy_viba: diez_param("Synth: vibrato cantidad", d.synth.vib_amount),
+            sy_vibr: FloatParam::new(tr!("Synth: vibrato velocidad", "Synth: vibrato rate"), d.synth.vib_rate, FloatRange::Linear { min: 3.0, max: 9.0 }).with_value_to_string(Arc::new(|v| format!("{v:.1} Hz"))),
+            sy_viba: diez_param(tr!("Synth: vibrato cantidad", "Synth: vibrato depth"), d.synth.vib_amount),
             sy_glide: diez_param("Synth: glide", d.synth.glide),
-            sy_mono: IntParam::new("Synth: teclado", d.synth.mono as i32, IntRange::Linear { min: 0, max: engine::synth::MODOS.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::MODOS[v as usize].to_string())),
-            sy_uni: IntParam::new("Synth: unísono", d.synth.unison as i32, IntRange::Linear { min: 0, max: 3 }),
-            sy_arp: BoolParam::new("Synth: arpegiador", d.synth.arp_on),
-            sy_arpd: IntParam::new("Synth: arpegio dirección", d.synth.arp_dir as i32, IntRange::Linear { min: 0, max: engine::synth::ARP_DIRECCIONES.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::ARP_DIRECCIONES[v as usize].to_string())),
-            sy_arpr: IntParam::new("Synth: arpegio octavas", d.synth.arp_range as i32, IntRange::Linear { min: 1, max: 4 }),
-            sy_bpm: FloatParam::new("Synth: arpegio tempo", d.synth.arp_bpm, FloatRange::Linear { min: 40.0, max: 240.0 }).with_step_size(1.0).with_value_to_string(Arc::new(|v| format!("{v:.0} BPM"))),
-            st_reg16: unit_param("Cuerdas: 16'", d.strings.reg16),
-            st_reg8: unit_param("Cuerdas: 8'", d.strings.reg8),
-            st_reg4: unit_param("Cuerdas: 4'", d.strings.reg4),
-            st_reso: unit_param("Cuerdas: resonancia", d.strings.reso),
-            st_feg: unit_param("Cuerdas: EG de filtro", d.strings.feg),
-            st_vfilt: unit_param("Cuerdas: fuerza al filtro", d.strings.vel_filter),
-            st_vibd: unit_param("Cuerdas: vibrato", d.strings.vib_depth),
-            st_vibr: unit_param("Cuerdas: vibrato velocidad", d.strings.vib_rate),
-            st_vibt: unit_param("Cuerdas: vibrato retardo", d.strings.vib_delay),
-            st_noise: unit_param("Cuerdas: ruido de arco", d.strings.bow_noise),
-            st_detune: unit_param("Cuerdas: desafinación", d.strings.detune),
-            st_eqlo: eq_unit_param("Cuerdas: EQ graves", d.strings.eq_lo),
-            st_eqhi: eq_unit_param("Cuerdas: EQ agudos", d.strings.eq_hi),
+            sy_mono: IntParam::new(tr!("Synth: teclado", "Synth: keyboard"), d.synth.mono as i32, IntRange::Linear { min: 0, max: engine::synth::MODOS.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::MODOS[v as usize].to_string())),
+            sy_uni: IntParam::new(tr!("Synth: unísono", "Synth: unison"), d.synth.unison as i32, IntRange::Linear { min: 0, max: 3 }),
+            sy_arp: BoolParam::new(tr!("Synth: arpegiador", "Synth: arpeggiator"), d.synth.arp_on),
+            sy_arpd: IntParam::new(tr!("Synth: arpegio dirección", "Synth: arpeggio direction"), d.synth.arp_dir as i32, IntRange::Linear { min: 0, max: engine::synth::ARP_DIRECCIONES.len() as i32 - 1 }).with_value_to_string(Arc::new(|v| engine::synth::ARP_DIRECCIONES[v as usize].to_string())),
+            sy_arpr: IntParam::new(tr!("Synth: arpegio octavas", "Synth: arpeggio octaves"), d.synth.arp_range as i32, IntRange::Linear { min: 1, max: 4 }),
+            sy_bpm: FloatParam::new(tr!("Synth: arpegio tempo", "Synth: arpeggio tempo"), d.synth.arp_bpm, FloatRange::Linear { min: 40.0, max: 240.0 }).with_step_size(1.0).with_value_to_string(Arc::new(|v| format!("{v:.0} BPM"))),
+            st_reg16: unit_param(tr!("Cuerdas: 16'", "Strings: 16'"), d.strings.reg16),
+            st_reg8: unit_param(tr!("Cuerdas: 8'", "Strings: 8'"), d.strings.reg8),
+            st_reg4: unit_param(tr!("Cuerdas: 4'", "Strings: 4'"), d.strings.reg4),
+            st_reso: unit_param(tr!("Cuerdas: resonancia", "Strings: resonance"), d.strings.reso),
+            st_feg: unit_param(tr!("Cuerdas: EG de filtro", "Strings: filter EG"), d.strings.feg),
+            st_vfilt: unit_param(tr!("Cuerdas: fuerza al filtro", "Strings: velocity to filter"), d.strings.vel_filter),
+            st_vibd: unit_param(tr!("Cuerdas: vibrato", "Strings: vibrato"), d.strings.vib_depth),
+            st_vibr: unit_param(tr!("Cuerdas: vibrato velocidad", "Strings: vibrato rate"), d.strings.vib_rate),
+            st_vibt: unit_param(tr!("Cuerdas: vibrato retardo", "Strings: vibrato delay"), d.strings.vib_delay),
+            st_noise: unit_param(tr!("Cuerdas: ruido de arco", "Strings: bow noise"), d.strings.bow_noise),
+            st_detune: unit_param(tr!("Cuerdas: desafinación", "Strings: detune"), d.strings.detune),
+            st_eqlo: eq_unit_param(tr!("Cuerdas: EQ graves", "Strings: EQ low"), d.strings.eq_lo),
+            st_eqhi: eq_unit_param(tr!("Cuerdas: EQ agudos", "Strings: EQ high"), d.strings.eq_hi),
 
-            eq_bass: eq_param("Graves"),
-            eq_treble: eq_param("Agudos"),
+            eq_bass: eq_param(tr!("Graves", "Bass")),
+            eq_treble: eq_param(tr!("Agudos", "Treble")),
             delay_on: BoolParam::new("Delay: on", true),
             rev_on: BoolParam::new("Reverb: on", true),
-            delay_mix: unit_param("Delay: mezcla", 0.0),
-            delay_time: seconds_param("Delay: tiempo", d.fx.delay_time, 0.05, 1.0),
-            delay_feedback: unit_param("Delay: repeticiones", d.fx.delay_feedback),
-            rev_mix: unit_param("Reverb: mezcla", d.fx.reverb_mix),
-            rev_size: unit_param("Reverb: tamaño", d.fx.reverb_size),
+            delay_mix: unit_param(tr!("Delay: mezcla", "Delay: mix"), 0.0),
+            delay_time: seconds_param(tr!("Delay: tiempo", "Delay: time"), d.fx.delay_time, 0.05, 1.0),
+            delay_feedback: unit_param(tr!("Delay: repeticiones", "Delay: repeats"), d.fx.delay_feedback),
+            rev_mix: unit_param(tr!("Reverb: mezcla", "Reverb: mix"), d.fx.reverb_mix),
+            rev_size: unit_param(tr!("Reverb: tamaño", "Reverb: size"), d.fx.reverb_size),
             drv_on: BoolParam::new("Drive: on", false),
-            drv_drive: unit_param("Drive: ganancia", d.fx.amp.amount),
-            drv_tone: unit_param("Drive: tono", d.fx.amp.tone),
-            drv_level: unit_param("Drive: nivel", d.fx.amp.level),
-            amp_kind: IntParam::new("Ampli: modelo", 0, IntRange::Linear { min: 0, max: 2 }),
-            amp_comp: BoolParam::new("Ampli: compresor", false),
-            amp_src: IntParam::new("Ampli: fuente", 7, IntRange::Linear { min: 1, max: 7 }),
-            fx1_on: BoolParam::new("Efecto 1: on", false),
-            fx1_kind: IntParam::new("Efecto 1: tipo", 0, IntRange::Linear { min: 0, max: 5 }),
-            fx1_rate: unit_param("Efecto 1: velocidad", 0.5),
-            fx1_ctrl: BoolParam::new("Efecto 1: pedal de control", false),
-            fx1_src: IntParam::new("Efecto 1: fuente", 7, IntRange::Linear { min: 1, max: 7 }),
+            drv_drive: unit_param(tr!("Drive: ganancia", "Drive: gain"), d.fx.amp.amount),
+            drv_tone: unit_param(tr!("Drive: tono", "Drive: tone"), d.fx.amp.tone),
+            drv_level: unit_param(tr!("Drive: nivel", "Drive: level"), d.fx.amp.level),
+            amp_kind: IntParam::new(tr!("Ampli: modelo", "Amp: model"), 0, IntRange::Linear { min: 0, max: 2 }),
+            amp_comp: BoolParam::new(tr!("Ampli: compresor", "Amp: compressor"), false),
+            amp_src: IntParam::new(tr!("Ampli: fuente", "Amp: source"), 7, IntRange::Linear { min: 1, max: 7 }),
+            fx1_on: BoolParam::new(tr!("Efecto 1: on", "Effect 1: on"), false),
+            fx1_kind: IntParam::new(tr!("Efecto 1: tipo", "Effect 1: type"), 0, IntRange::Linear { min: 0, max: 5 }),
+            fx1_rate: unit_param(tr!("Efecto 1: velocidad", "Effect 1: speed"), 0.5),
+            fx1_ctrl: BoolParam::new(tr!("Efecto 1: pedal de control", "Effect 1: control pedal"), false),
+            fx1_src: IntParam::new(tr!("Efecto 1: fuente", "Effect 1: source"), 7, IntRange::Linear { min: 1, max: 7 }),
             fx2_on: BoolParam::new("Efecto 2: on", false),
-            fx2_kind: IntParam::new("Efecto 2: tipo", 0, IntRange::Linear { min: 0, max: 5 }),
-            fx2_rate: unit_param("Efecto 2: velocidad", 0.5),
-            fx2_deep: BoolParam::new("Efecto 2: profundo", false),
-            fx2_src: IntParam::new("Efecto 2: fuente", 7, IntRange::Linear { min: 1, max: 7 }),
-            delay_src: IntParam::new("Delay: fuente", 7, IntRange::Linear { min: 1, max: 7 }),
+            fx2_kind: IntParam::new(tr!("Efecto 2: tipo", "Effect 2: type"), 0, IntRange::Linear { min: 0, max: 5 }),
+            fx2_rate: unit_param(tr!("Efecto 2: velocidad", "Effect 2: speed"), 0.5),
+            fx2_deep: BoolParam::new(tr!("Efecto 2: profundo", "Effect 2: deep"), false),
+            fx2_src: IntParam::new(tr!("Efecto 2: fuente", "Effect 2: source"), 7, IntRange::Linear { min: 1, max: 7 }),
+            delay_src: IntParam::new(tr!("Delay: fuente", "Delay: source"), 7, IntRange::Linear { min: 1, max: 7 }),
             delay_pp: BoolParam::new("Delay: ping pong", true),
-            rev_tipo: IntParam::new("Reverb: tipo", 1, IntRange::Linear { min: 0, max: 2 }),
+            rev_tipo: IntParam::new(tr!("Reverb: tipo", "Reverb: type"), 1, IntRange::Linear { min: 0, max: 2 }),
             rev_bright: BoolParam::new("Reverb: bright", false),
-            amp_rot: BoolParam::new("Ampli: rotary", false),
+            amp_rot: BoolParam::new(tr!("Ampli: rotary", "Amp: rotary"), false),
             auto_gain: unit_param("Auto gain", 0.0),
             vel_sens: unit_param("Velocity", 0.5),
             rk_age: unit_param("Rack: AGE", 0.0),
             rk_wow: unit_param("Rack: WOW", 0.0),
             rk_hum: unit_param("Rack: HUM", 0.0),
-            rk_expr: unit_param("Rack: EXPR", 1.0),
+            rk_expr: unit_param(tr!("Rack: EXPR", "Rack: preamp type"), 1.0),
             rk_pre: IntParam::new("Rack: tipo de preamp", 0, IntRange::Linear { min: 0, max: 2 }),
-            og_capa_a: unit_param("Órgano: capa A", 1.0),
-            og_capa_b: unit_param("Órgano: capa B", 1.0),
-            og_capa_c: unit_param("Órgano: capa C", 1.0),
+            og_capa_a: unit_param(tr!("Órgano: capa A", "Organ: layer A"), 1.0),
+            og_capa_b: unit_param(tr!("Órgano: capa B", "Organ: layer B"), 1.0),
+            og_capa_c: unit_param(tr!("Órgano: capa C", "Organ: layer C"), 1.0),
             lib_organ_b: Arc::new(Mutex::new(String::new())),
             lib_organ_c: Arc::new(Mutex::new(String::new())),
-            pn_capa_a: unit_param("Piano: capa A", 1.0),
-            pn_capa_b: unit_param("Piano: capa B", 1.0),
-            pn_capa_c: unit_param("Piano: capa C", 1.0),
-            sm_capa_a: unit_param("Sample: capa A", 1.0),
-            sm_capa_b: unit_param("Sample: capa B", 1.0),
-            sm_capa_c: unit_param("Sample: capa C", 1.0),
+            pn_capa_a: unit_param(tr!("Piano: capa A", "Piano: layer A"), 1.0),
+            pn_capa_b: unit_param(tr!("Piano: capa B", "Piano: layer B"), 1.0),
+            pn_capa_c: unit_param(tr!("Piano: capa C", "Piano: layer C"), 1.0),
+            sm_capa_a: unit_param(tr!("Sample: capa A", "Sample: layer A"), 1.0),
+            sm_capa_b: unit_param(tr!("Sample: capa B", "Sample: layer B"), 1.0),
+            sm_capa_c: unit_param(tr!("Sample: capa C", "Sample: layer C"), 1.0),
         }
     }
 }
@@ -940,6 +949,7 @@ impl NordicoeParams {
                 SplitChoice::C5 => Some(Split::C5),
                 SplitChoice::F5 => Some(Split::F5),
             },
+            organ_lower: ui::registracion_lower(self.organ_lower.value()),
             organ_sf2: self.organ_sf2.value(),
             piano_sf2: self.piano_sf2.value(),
             sample_sf2: self.sample_sf2.value(),
@@ -1169,7 +1179,7 @@ impl Default for Nordicoe {
 
 impl Plugin for Nordicoe {
     const NAME: &'static str = "NORDICOe";
-    const VENDOR: &'static str = "Matías";
+    const VENDOR: &'static str = "Gustavo Silva (Meteoro)";
     const URL: &'static str = "";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
@@ -1342,6 +1352,9 @@ impl Plugin for Nordicoe {
                 if e.timing() as usize > start {
                     break;
                 }
+                if matches!(e, NoteEvent::NoteOn { .. } | NoteEvent::NoteOff { .. } | NoteEvent::MidiCC { .. } | NoteEvent::MidiPitchBend { .. } | NoteEvent::MidiProgramChange { .. } | NoteEvent::MidiChannelPressure { .. }) {
+                    self.keys.midi.fetch_add(1, Ordering::Relaxed);
+                }
                 match e {
                     NoteEvent::NoteOn { note, velocity, .. } if velocity > 0.0 => {
                         let vel = engine::velocity_curve(velocity, self.params.vel_sens.value());
@@ -1464,6 +1477,10 @@ mod ui {
     include!("bancos.rs");
     include!("vistas.rs");
     include!("split_y_perillas.rs");
+    include!("ayuda_zoom.rs");
+    include!("standalone.rs");
+    #[cfg(feature = "colabora")]
+    include!("colabora.rs");
     use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke};
 
     const BODY: Color32 = Color32::from_rgb(168, 26, 32);
@@ -1531,6 +1548,25 @@ mod ui {
                 None => set_bool(setter, &p.vib_on, false),
             }
         }
+    }
+
+    /// Teclas de preset de fábrica del manual inferior (Great) del B-3, C# a A, según la tabla de
+    /// `referencias/especificaciones_hammond_leslie_matias.md` §4.2 (todavía sin confirmar contra otra fuente).
+    const LOWER_PRESETS: [(&str, [f32; 9]); 9] = [
+        ("CELLO", [0.0, 0.0, 4.0, 5.0, 4.0, 5.0, 4.0, 4.0, 0.0]),
+        ("FL+STR", [0.0, 0.0, 4.0, 4.0, 2.0, 3.0, 2.0, 2.0, 0.0]),
+        ("CLARINET", [0.0, 0.0, 7.0, 3.0, 7.0, 3.0, 4.0, 3.0, 0.0]),
+        ("SALICION", [0.0, 0.0, 4.0, 5.0, 4.0, 4.0, 2.0, 2.0, 0.0]),
+        ("GREAT", [0.0, 0.0, 6.0, 6.0, 4.0, 4.0, 3.0, 2.0, 0.0]),
+        ("DIAPASON", [0.0, 0.0, 5.0, 6.0, 4.0, 2.0, 2.0, 0.0, 0.0]),
+        ("FULL", [0.0, 0.0, 6.0, 8.0, 4.0, 5.0, 4.0, 3.0, 3.0]),
+        ("TIBIA", [0.0, 0.0, 8.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0]),
+        ("FULL 16'", [4.0, 2.0, 7.0, 6.0, 5.0, 5.0, 3.0, 2.0, 1.0]),
+    ];
+
+    /// Barras (0..1) de la registración LOWER elegida (1–9; 0 = sin LOWER propio).
+    pub(crate) fn registracion_lower(i: i32) -> Option<[f32; 9]> {
+        (1..=9).contains(&i).then(|| LOWER_PRESETS[i as usize - 1].1.map(|x| x / 8.0))
     }
 
     const ORGAN_PRESETS: [(&str, [f32; 9]); 12] = [
@@ -1768,7 +1804,7 @@ mod ui {
         }
         rotulo(ui, pos2(x + 54.0, ly), Align2::LEFT_CENTER, "PAGE", 8.5, SERIGRAFIA);
         let zona_pag = Rect::from_min_size(pos2(x, ly - 7.0), vec2(80.0, 14.0));
-        ui.interact(zona_pag, egui::Id::new(("user-pagina-led", k.base())), Sense::hover()).on_hover_text(format!("PÁGINA de USER: {} de 3. Cada página tiene 3 sonidos (USER 1–3, 4–6 y 7–9); PAGE ◀ ▶ del medio la cambia.", pag + 1));
+        ui.interact(zona_pag, egui::Id::new(("user-pagina-led", k.base())), Sense::hover()).ayuda(trf!("PÁGINA de USER: {} de 3. Cada página tiene 3 sonidos (USER 1–3, 4–6 y 7–9); PAGE ◀ ▶ del medio la cambia.", "USER PAGE: {} of 3. Each page has 3 sounds (USER 1–3, 4–6 and 7–9); the middle PAGE ◀ ▶ changes it.", pag + 1));
         for i in 0..3usize {
             let cy = y + i as f32 * 15.0 + 6.5;
             let coincide = slots[pag * 3 + i].as_ref().is_some_and(|s| panel_coincide(p, k, s));
@@ -1780,8 +1816,8 @@ mod ui {
                 4
             };
             led_color(ui, pos2(x + 6.0, cy), color);
-            let estado = if slots[pag * 3 + i].is_some() { "clic carga tu sonido guardado" } else { "vacío: mantené apretado para grabarlo" };
-            tip(ui, &format!("USER {} de {}: {estado}. Mantené apretado para grabar: su LED se pone azul y el resto titila en rojo; ajustá el sonido y apretá STORE (el botón rojo del medio). Guarda el selector, las perillas y la biblioteca de este panel. Clic de nuevo en el mismo botón cancela.", i + 1, k.rotulo()));
+            let estado = if slots[pag * 3 + i].is_some() { tr!("clic carga tu sonido guardado", "click loads your saved sound") } else { tr!("vacío: mantené apretado para grabarlo", "empty: hold to record it") };
+            tip(ui, &trf!("USER {} de {}: {estado}. Mantené apretado para grabar: su LED se pone azul y el resto titila en rojo; ajustá el sonido y apretá STORE (el botón rojo del medio). Guarda el selector, las perillas y la biblioteca de este panel. Clic de nuevo en el mismo botón cancela.", "USER {} of {}: {estado}. Hold to record: its LED turns blue and the rest blink red; adjust the sound and press STORE (the red button in the middle). Saves this panel's selector, knobs and library. Click the same button again to cancel.", i + 1, k.rotulo()));
             let r = pill(ui, Rect::from_center_size(pos2(x + 26.0, cy), vec2(26.0, 13.0)), Pill::Gris);
             let hid = egui::Id::new(("user-panel-hold", base + i as i32));
             let hecho = egui::Id::new(("user-panel-hecho", base + i as i32));
@@ -1825,7 +1861,7 @@ mod ui {
         ui.horizontal(|ui| {
             for (n, (nombre, v)) in ORGAN_PRESETS.iter().enumerate() {
                 let reg: String = v.iter().enumerate().map(|(i, x)| if i == 2 || i == 6 { format!(" {}", *x as u8) } else { format!("{}", *x as u8) }).collect();
-                if bt_base(ui, nombre, 35.0, Some(current == ORGAN_PRESETS[n].1), false).on_hover_text(format!("{nombre}  ({reg})")).clicked() {
+                if bt_base(ui, nombre, 35.0, Some(current == ORGAN_PRESETS[n].1), false).ayuda(format!("{nombre}  ({reg})")).clicked() {
                     for (bar, val) in bars.iter().zip(*v) {
                         set_f(setter, bar, val);
                     }
@@ -1848,7 +1884,52 @@ mod ui {
 
 
 
-    const PROGRAM_NAMES: [&str; 4] = ["1: B3 jazz con Leslie", "2: Órgano de rock", "3: Piano de cola + cuerdas", "4: Rhodes con trémolo y delay"];
+    /// Programas de fábrica: (ubicación corrida: banco × 64 + posición) → nombre del preset. Sin el índice, vacío.
+    fn fabrica(ctx: &egui::Context, hub: &Arc<hub::Hub>) -> Arc<std::collections::BTreeMap<usize, String>> {
+        let id = egui::Id::new("nordicoe-fabrica");
+        if let Some(t) = ctx.data(|d| d.get_temp::<Arc<std::collections::BTreeMap<usize, String>>>(id)) {
+            return t;
+        }
+        let texto = std::fs::read_to_string(dir_presets(hub).join("fabrica.txt")).unwrap_or_default();
+        let t = Arc::new(leer_fabrica(&texto));
+        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    }
+
+    fn leer_fabrica(texto: &str) -> std::collections::BTreeMap<usize, String> {
+        texto
+            .lines()
+            .filter_map(|l| {
+                let mut c = l.splitn(3, '\t');
+                let (banco, pos, nombre) = (c.next()?.parse::<usize>().ok()?, c.next()?.parse::<usize>().ok()?, c.next()?);
+                Some((banco * 64 + pos, nombre.trim().to_string()))
+            })
+            .collect()
+    }
+
+    /// Como lo rotula el Nord: banco, página y programa (A:11 … F:88).
+    fn lugar_fabrica(g: usize) -> String {
+        format!("{}:{}{}", (b'A' + (g / 64) as u8) as char, g % 64 / 8 + 1, g % 8 + 1)
+    }
+
+    const ID_FABRICA_POS: &str = "nordicoe-fabrica-pos";
+
+    fn cargar_fabrica(ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>, g: usize) {
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new(ID_FABRICA_POS), g);
+            d.insert_temp(egui::Id::new("nordicoe-prog-activo"), (g % 4) as i32 + 1);
+        });
+        fijar_foco(ctx, None);
+        if let Some(n) = fabrica(ctx, hub).get(&g) {
+            cargar_preset(setter, p, hub, &dir_presets(hub), n);
+        } else {
+            inicializar_todo(setter, p);
+        }
+    }
+
+    fn program_names() -> [&'static str; 4] {
+        [tr!("1: B3 jazz con Leslie", "1: B3 jazz with Leslie"), tr!("2: Órgano de rock", "2: Rock organ"), tr!("3: Piano de cola + cuerdas", "3: Grand piano + strings"), tr!("4: Rhodes con trémolo y delay", "4: Rhodes with tremolo and delay")]
+    }
 
     /// Elegir un tipo de cuerdas carga su plantilla (vibrato, EG de filtro, ruido de arco…); desde ahí se retoca en el editor del LCD.
     fn aplicar_tipo(setter: &ParamSetter, p: &NordicoeParams, tipo: StringsChoice) {
@@ -2049,6 +2130,7 @@ mod ui {
         VISTA.store((rack as u32) | ((mini as u32) << 1), Ordering::Relaxed);
         MARCADO.store(-1, Ordering::Relaxed);
         LUPA.store(-1, Ordering::Relaxed);
+        ZOOM_RACK.store(false, Ordering::Relaxed);
         guardar_vista();
     }
 
@@ -2061,6 +2143,7 @@ mod ui {
 
     fn diseno_completo() -> (f32, f32) {
         let alto = CUERPO_ALTO + 74.0; // arriba queda lugar para los botones de vista
+        let alto = alto + zoom_extra();
         (CUERPO_ANCHO + 28.0, alto)
     }
 
@@ -2139,6 +2222,17 @@ mod ui {
         }
         cruceta(ctx, p, hub);
         cargar_pedidos(ctx, setter, p, hub);
+        if ctx.data(|d| d.get_temp::<bool>(egui::Id::new(ID_USAR_LIBRERIA))).is_some() {
+            ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(ID_USAR_LIBRERIA)));
+            set_bool(setter, &p.organ_sf2, true);
+        }
+        if ctx.data(|d| d.get_temp::<bool>(egui::Id::new(ID_VOLVER_B3))).is_some() {
+            ctx.data_mut(|d| {
+                d.remove_temp::<bool>(egui::Id::new(ID_VOLVER_B3));
+                d.remove::<SonidoPedido>(id_pedido(engine::MotorSel::Organ));
+            });
+            set_bool(setter, &p.organ_sf2, false);
+        }
         #[cfg(windows)]
         {
             let id = egui::Id::new("nordicoe-captura-aviso");
@@ -2150,7 +2244,7 @@ mod ui {
             if let Some((nombre, t)) = ctx.data(|d| d.get_temp::<(String, f64)>(id)).filter(|(_, t)| ahora > *t && ahora - *t < 2.5) {
                 let _ = t;
                 egui::Area::new(id).order(egui::Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, 8.0)).show(ctx, |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(format!("Captura guardada en el Escritorio: {nombre}")));
+                    egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(trf!("Captura guardada en el Escritorio: {nombre}", "Screenshot saved to the Desktop: {nombre}")));
                 });
             }
         }
@@ -2181,6 +2275,22 @@ mod ui {
                     poner_split(setter, p, SplitChoice::C4);
                 } else if v == "rack" {
                     fijar_modo(true, false);
+                } else if v == "libreria" {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), FOCO_INICIO));
+                } else if v == "fabrica" {
+                    cargar_fabrica(ctx, setter, p, hub, 8);
+                } else if v == "farf" {
+                    let ruta = hub.ubicar(std::path::Path::new("Farfisa Compact.sf2"));
+                    cargar_capa(p, hub, engine::MotorSel::Organ, 0, &ruta, 3);
+                    set_bool(setter, &p.organ_sf2, true);
+                } else if v == "audio" {
+                    ctx.data_mut(|d| {
+                        d.insert_temp(egui::Id::new(ID_MENU), true);
+                        d.insert_temp(egui::Id::new(("g-pag", 99)), 9_usize);
+                    });
+                } else if v == "capas" {
+                    // para capturas: las segundas capas de órgano, piano y sample
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_CAPA), 7_u8));
                 } else if v == "bancos" {
                     ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), FOCO_BANCOS));
                 } else if let Ok(n) = v.parse::<i32>() {
@@ -2208,7 +2318,8 @@ mod ui {
         let esc = (win.x / dis.0).min(win.y / dis.1).clamp(0.3, 3.0);
         let desp = vec2((win.x - dis.0 * esc) / 2.0, (win.y - dis.1 * esc) / 2.0);
         // Las letras se rasterizan ya al tamaño final (zoom) y la capa se escala igual: nítido a cualquier tamaño.
-        ctx.set_zoom_factor(esc);
+        ctx.set_zoom_factor(if modo_grande(ctx).is_some() { escala_pantalla(win) } else { esc });
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("win-actual"), win));
         ctx.set_transform_layer(egui::LayerId::background(), egui::emath::TSTransform::new(desp, esc));
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("esc-actual"), esc));
         // La interfaz se repinta continuamente: así las teclas encendidas por MIDI se ven al instante.
@@ -2230,30 +2341,41 @@ mod ui {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             if es_rack() || es_mini() {
                 vista_compacta(ui, ctx, setter, p, keys, hub, ventana, desp, esc);
+                accesos_rapidos(ui, setter, p, keys, ventana, esc);
                 controles_vista(ui, ventana, esc);
+                #[cfg(feature = "colabora")]
+                pantalla_colabora(ui, ctx, desp, esc, ventana);
                 return;
             }
             let (cuerpo, x0, y0) = instrumento(ui, ctx, setter, p, keys, hub, ventana, None);
-            let rack = false;
             // Con un módulo agrandado, la pantalla grande se dibuja en su capa (si no, quedaría tapada).
-            if lupa_abierta().is_none() {
-                pantalla_grande(ui, ctx, setter, p, hub, ventana);
+            if zoom_rack() {
+                rack_en_zoom(ui, ctx, setter, p, keys, hub, ventana, desp, esc);
+            } else {
+                if lupa_abierta().is_none() {
+                    pantalla_grande(ui, ctx, setter, p, hub, ventana);
+                }
+                tornillos_y_lupa(ui, ctx, setter, p, keys, hub, ventana, desp, esc, x0, y0);
             }
-            tornillos_y_lupa(ui, ctx, setter, p, keys, hub, ventana, desp, esc, x0, y0);
-            pantalla_de_inicio(ui, ctx, hub, ventana, cuerpo, x0, y0, rack, ahora - t0);
+            pantalla_de_inicio(ui, ctx, hub, ventana, ahora - t0);
+            boton_zoom(ui, ventana, esc, x0, y0);
+            accesos_rapidos(ui, setter, p, keys, ventana, esc);
             controles_vista(ui, ventana, esc);
+            #[cfg(feature = "colabora")]
+            pantalla_colabora(ui, ctx, desp, esc, ventana);
             if std::env::var_os("NORDICOE_DEBUG").is_some() {
                 let ms = t_frame.elapsed().as_secs_f32() * 1000.0;
                 ui.painter().text(pos2(cuerpo.left() + 6.0, cuerpo.top() + 2.0), Align2::LEFT_TOP, format!("dibujo {ms:.2} ms · escala {esc:.2}"), skin::f_cond(11.0), Color32::YELLOW);
             }
         });
+        dibujar_ayuda(ctx, desp, esc, Rect::from_min_size(pos2(0.0, 0.0), vec2(dis.0, dis.1)));
     }
 
     /// El instrumento entero (chasis, módulos y teclado) dentro de `ventana`. `mini` = Some(módulo abierto en la pestaña)
     /// cuando se dibuja al 50 % para la vista MINI. Devuelve el cuerpo y el origen de los módulos.
     #[allow(clippy::too_many_arguments)]
     fn instrumento(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, keys: &Keys, hub: &Arc<hub::Hub>, ventana: Rect, mini: Option<Option<usize>>) -> (Rect, f32, f32) {
-            let cuerpo = Rect::from_min_max(ventana.min + vec2(14.0, 60.0), ventana.max - vec2(14.0, 14.0));
+            let cuerpo = Rect::from_min_max(ventana.min + vec2(14.0, 60.0 + zoom_extra()), ventana.max - vec2(14.0, 14.0));
             // La media luna cuelga por debajo: la ventana crece, el mueble no.
             let rack = false;
             // Modo completo: costados rojos a los dos lados del panel (más a la derecha, donde va el logo); rack: solo las orejas.
@@ -2269,7 +2391,7 @@ mod ui {
             // MINI usa el mismo skin que la vista completa: la foto si está elegida, si no los módulos dibujados.
             if es_foto() {
                 // 1 = base de MINI, 2 = base tapada por un módulo agrandado: no comparte controles con el de adelante.
-                let tapado = mini.is_none() && lupa_abierta().is_some();
+                let tapado = mini.is_none() && (lupa_abierta().is_some() || zoom_rack());
                 FOTO_SAL.with(|s| s.set(if mini.is_some() { 1 } else if tapado { 2 } else { 0 }));
                 FOTO_AUMENTO.with(|a| a.set(aumento));
                 vista_foto(ui, ctx, setter, p, keys, hub, x0, y0);
@@ -2393,19 +2515,33 @@ mod ui {
 
     /// Dibuja el logo NORDICOe (blanco sobre transparente) centrado en `c` con ese ancho.
     fn logo(ui: &egui::Ui, c: egui::Pos2, ancho: f32, tinte: Color32) {
-        let sk = skin::obtener(ui.ctx());
-        let sp = sk.logo_para(ancho * esc_actual(ui));
-        let alto = ancho * sp.size().y / sp.size().x;
-        skin::imagen(ui.painter(), sp, Rect::from_center_size(c, vec2(ancho, alto)), tinte);
+        // El zoom de egui acá solo sirve para rasterizar las letras: en pantalla manda la escala de la ventana.
+        let ppp = ui.ctx().native_pixels_per_point().unwrap_or(1.0);
+        let t = ui.ctx().layer_transform_to_global(ui.layer_id()).unwrap_or(egui::emath::TSTransform::IDENTITY);
+        let tex = skin::logo_exacto(ui.ctx(), (ancho * t.scaling * ppp).round() as usize);
+        let [w, h] = tex.size();
+        // Tamaño y esquina en píxeles enteros de pantalla, llevados de vuelta a las medidas del instrumento.
+        let lado = vec2(w as f32, h as f32) / ppp;
+        let esquina = ((t * c - lado / 2.0).to_vec2() * ppp).round() / ppp;
+        let r = Rect::from_min_size(t.inverse() * esquina.to_pos2(), lado / t.scaling);
+        ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tinte);
     }
 
     /// Pantalla de inicio: la placa roja vacía con el logo en el centro, los datos del autor y una barra de carga;
     /// cuando termina (y las bibliotecas ya están escaneadas) se funde y aparece el panel.
     #[allow(clippy::too_many_arguments)]
-    fn pantalla_de_inicio(ui: &mut egui::Ui, ctx: &egui::Context, hub: &Arc<hub::Hub>, ventana: Rect, cuerpo: Rect, x0: f32, y0: f32, rack: bool, t: f64) {
-        const MINIMO: f64 = 2.6;
-        const MAXIMO: f64 = 8.0;
+    fn pantalla_de_inicio(ui: &mut egui::Ui, ctx: &egui::Context, hub: &Arc<hub::Hub>, ventana: Rect, _desde_abrir: f64) {
+        const MINIMO: f64 = 5.2;
+        // Primero se deja que la ventana termine de abrir; recién ahí entra el texto.
+        const ESPERA: f64 = 0.8;
+        const FONDO_PRES: (u8, u8, u8) = (0, 0, 0);
+        const MAXIMO: f64 = 9.0;
         const FUNDIDO: f64 = 0.7;
+        // Reloj propio, cuadro a cuadro: una traba al abrir (decodificar imágenes) no se come la animación.
+        let id_reloj = egui::Id::new("t-reloj");
+        let reloj = ctx.data(|d| d.get_temp::<f64>(id_reloj)).unwrap_or(0.0) + f64::from(ctx.input(|i| i.unstable_dt).min(0.1));
+        ctx.data_mut(|d| d.insert_temp(id_reloj, reloj));
+        let t = reloj - ESPERA;
         let id_fin = egui::Id::new("t-listo");
         let ocupado = hub.escaneando() || [engine::MotorSel::Organ, engine::MotorSel::Piano, engine::MotorSel::Sample].into_iter().any(|m| hub.estado(m).cargando);
         let mut fin: Option<f64> = ctx.data(|d| d.get_temp(id_fin));
@@ -2424,40 +2560,56 @@ mod ui {
         // La barra avanza con el tiempo pero no llega al final mientras se escanean bibliotecas.
         let progreso = match fin {
             Some(_) => 1.0,
-            None => ((t / MINIMO).min(1.0) * if ocupado { 0.9 } else { 1.0 }) as f32,
+            None => ((t / MINIMO).clamp(0.0, 1.0) * if ocupado { 0.9 } else { 1.0 }) as f32,
         };
         ui.scope_builder(egui::UiBuilder::new().max_rect(ventana), |ui| {
             ui.set_opacity(alfa);
             ui.set_clip_rect(ventana);
-            dibujar_cuerpo(ui, ctx, cuerpo, x0, y0, rack, false);
-            if !rack {
-                let kw = cuerpo.width() - 2.0 * (TAPA + CACHETE);
-                dibujar_costados(ui, cuerpo, cuerpo.bottom() - 25.0 - kw * teclado73::PROPORCION, false);
-            }
-            // El render va debajo del rojo: a la derecha, fundido hacia la placa donde están el logo y la carga.
+            ui.painter().rect_filled(ventana, 0.0, Color32::from_rgb(FONDO_PRES.0, FONDO_PRES.1, FONDO_PRES.2));
+            // Cada cosa entra un poco después que la anterior, subiendo apenas.
+            let entra = |desde: f64| {
+                let x = ((t - desde) / 0.9).clamp(0.0, 1.0) as f32;
+                1.0 - (1.0 - x).powi(3)
+            };
+            // Solo el render isométrico, a la derecha y de alto completo, fundiéndose en el negro.
             let sk = skin::obtener(ctx);
-            let w_img = (cuerpo.height() * 16.0 / 9.0).min(cuerpo.width() * 0.66);
-            skin::imagen(ui.painter(), &sk.presentacion, Rect::from_min_max(pos2(cuerpo.right() - w_img, cuerpo.top()), cuerpo.right_bottom()), Color32::WHITE);
-            let c = pos2(cuerpo.left() + (cuerpo.width() - w_img * 0.78) / 2.0, cuerpo.center().y);
-            let crema = Color32::from_rgb(244, 230, 226);
-            let tenue = |a: u8| Color32::from_rgba_unmultiplied(244, 230, 226, a);
-            logo(ui, pos2(c.x, c.y - 214.0), 820.0, crema);
+            let w_iso = ventana.height() * 16.0 / 9.0;
+            let iso = Rect::from_min_max(pos2(ventana.right() - w_iso, ventana.top()), ventana.right_bottom());
+            skin::imagen(ui.painter(), &sk.presentacion, iso, Color32::WHITE);
+            grad_h(ui.painter(), Rect::from_min_max(iso.min, pos2(iso.left() + w_iso * 0.30, iso.bottom())), Color32::BLACK, Color32::TRANSPARENT);
+            let c = pos2(ventana.left() + (ventana.width() - w_iso * 0.82) / 2.0, ventana.center().y);
+            let crema = Color32::from_rgb(244, 232, 228);
+            let e = entra(0.0);
+            logo(ui, pos2(c.x, c.y - 214.0 + (1.0 - e) * 22.0), 820.0, crema.gamma_multiply(e));
             let w_el = 820.0 * 0.5;
             let h_el = w_el * sk.electric.size().y / sk.electric.size().x;
-            skin::imagen(ui.painter(), &sk.electric, Rect::from_min_size(pos2(c.x + 410.0 - w_el, c.y - 126.0), vec2(w_el, h_el)), crema);
+            skin::imagen(ui.painter(), &sk.electric, Rect::from_min_size(pos2(c.x + 410.0 - w_el, c.y - 126.0 + (1.0 - e) * 22.0), vec2(w_el, h_el)), crema.gamma_multiply(e));
             let p = ui.painter();
-            p.text(pos2(c.x, c.y + 62.0), Align2::CENTER_CENTER, "Instrumento eléctrico en capas · órgano · piano · cuerdas", skin::f_cond(40.0), crema);
-            p.text(pos2(c.x, c.y + 116.0), Align2::CENTER_CENTER, format!("Creado por Matías (Meteoro) · 2026  ·  versión {}", env!("CARGO_PKG_VERSION")), skin::f_cond(32.0), tenue(215));
-            p.text(pos2(c.x, c.y + 164.0), Align2::CENTER_CENTER, "Las bibliotecas de terceros pertenecen a sus autores y no forman parte de NORDICOe.", skin::f_cond(26.0), tenue(170));
-            // Barra de carga.
-            let barra = Rect::from_center_size(pos2(c.x, c.y + 240.0), vec2(820.0, 18.0));
-            p.rect_filled(barra.expand(4.0), 12.0, Color32::from_rgba_unmultiplied(40, 2, 6, 200));
-            p.rect_filled(barra, 9.0, Color32::from_rgba_unmultiplied(120, 10, 18, 230));
-            p.rect_filled(Rect::from_min_size(barra.min, vec2(barra.width() * progreso, barra.height())), 9.0, crema);
-            let estado = if progreso >= 1.0 { "Listo" } else if ocupado { "Buscando bibliotecas de sonidos…" } else { "Cargando…" };
-            p.text(pos2(c.x, c.y + 286.0), Align2::CENTER_CENTER, estado, skin::f_cond(28.0), tenue(200));
+            let linea = |i: f64, y: f32, texto: String, tam: f32, opaco: f32| {
+                let e = entra(0.9 + i * 0.85);
+                let color = Color32::from_rgb(244, 232, 228).gamma_multiply(e * opaco);
+                p.text(pos2(c.x, c.y + y + (1.0 - e) * 40.0), Align2::CENTER_CENTER, texto, skin::f_cond(tam), color);
+            };
+            linea(0.0, 62.0, tr!("Instrumento eléctrico en capas · órgano · piano · cuerdas", "Electric instrument in layers · organ · piano · strings").into(), 46.0, 1.0);
+            let trazo = 560.0 * entra(1.3);
+            p.line_segment([pos2(c.x - trazo, c.y + 94.0), pos2(c.x + trazo, c.y + 94.0)], Stroke::new(2.5_f32, Color32::from_rgb(202, 22, 44)));
+            linea(1.0, 128.0, trf!("Creado por Gustavo Silva (Meteoro) · 2026  ·  versión {}", "Created by Gustavo Silva (Meteoro) · 2026  ·  version {}", env!("CARGO_PKG_VERSION")), 32.0, 0.85);
+            linea(2.0, 172.0, tr!("Las bibliotecas de terceros pertenecen a sus autores y no forman parte de NORDICOe.", "Third-party libraries belong to their authors and are not part of NORDICOe.").into(), 26.0, 0.65);
+            // Barra de carga, con un brillo que la recorre.
+            let barra = Rect::from_center_size(pos2(c.x, c.y + 238.0), vec2(820.0, 14.0));
+            p.rect_filled(barra, 7.0, Color32::from_rgba_unmultiplied(120, 10, 18, 230));
+            let lleno = barra.width() * progreso;
+            p.rect_filled(Rect::from_min_size(barra.min, vec2(lleno, barra.height())), 7.0, Color32::from_rgb(244, 230, 226));
+            let brillo = (t * 0.7).fract() as f32 * lleno;
+            let b = Rect::from_min_max(pos2(barra.left() + (brillo - 60.0).max(0.0), barra.top()), pos2(barra.left() + (brillo + 60.0).min(lleno), barra.bottom()));
+            if b.width() > 0.0 {
+                p.rect_filled(b, 7.0, Color32::from_rgba_unmultiplied(255, 190, 90, 110));
+            }
+            let estado = if progreso >= 1.0 { tr!("Listo", "Ready") } else if ocupado { tr!("Buscando bibliotecas de sonidos…", "Searching sound libraries…") } else { tr!("Cargando…", "Loading…") };
+            linea(2.0, 282.0, estado.into(), 27.0, 0.8);
             // Mientras se ve la pantalla, el mouse no toca el panel de abajo.
             ui.interact(ventana, egui::Id::new("inicio-captura"), Sense::click_and_drag());
+            ui.ctx().data_mut(|d| d.remove_temp::<String>(egui::Id::new(ID_AYUDA)));
         });
     }
 
@@ -2637,8 +2789,24 @@ mod ui {
         if detalle.is_empty() {
             return;
         }
-        let r = ui.painter().text(centro_abajo, Align2::CENTER_BOTTOM, "Bibliotecas de terceros · uso personal", skin::f_cond(letra), Color32::from_rgb(168, 160, 158));
-        ui.interact(r, egui::Id::new("creditos"), Sense::hover()).on_hover_text(detalle);
+        // Se muestra un rato al abrir y después se apaga; con el mouse encima vuelve.
+        const DURA: f64 = 8.0;
+        let ahora = ui.input(|i| i.time);
+        let desde: f64 = ui.ctx().data_mut(|d| *d.get_temp_mut_or_insert_with(egui::Id::new("creditos-desde"), || ahora));
+        let aviso = tr!("Bibliotecas de terceros · uso personal", "Third-party libraries · personal use");
+        let medida = ui.painter().layout_no_wrap(aviso.to_string(), skin::f_cond(letra), Color32::WHITE).size();
+        let r = Align2::CENTER_BOTTOM.anchor_size(centro_abajo, medida);
+        let resp = ui.interact(r, egui::Id::new("creditos"), Sense::hover());
+        let queda = DURA - (ahora - desde);
+        // el último segundo se desvanece
+        let luz = if resp.hovered() { 1.0 } else { queda.clamp(0.0, 1.0) as f32 };
+        if luz > 0.0 {
+            ui.painter().text(centro_abajo, Align2::CENTER_BOTTOM, aviso, skin::f_cond(letra), Color32::from_rgb(168, 160, 158).gamma_multiply(luz));
+        }
+        if queda > 0.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((queda - 1.0).max(0.03)));
+        }
+        resp.ayuda(detalle);
     }
 
     // ───────────────────────── piezas de la serigrafía ─────────────────────────
@@ -2786,7 +2954,7 @@ mod ui {
         p.text(c + vec2(-15.0, 20.0) * e, Align2::CENTER_CENTER, "0", skin::f_cond(8.5 * e.sqrt()), tinta);
         p.text(c + vec2(15.0, 20.0) * e, Align2::CENTER_CENTER, "10", skin::f_cond(8.5 * e.sqrt()), tinta);
         p.text(pos2(rect.center().x, rect.bottom() - 6.0 * e), Align2::CENTER_CENTER, label, skin::f_cond(10.5 * e.sqrt()), tinta);
-        resp.on_hover_text(param.normalized_value_to_string(n, true));
+        resp.ayuda(crate::idioma::valor(param.normalized_value_to_string(n, true)));
     }
 
     /// Capa de una barra, dibujada con formas (nítida a cualquier tamaño). `color`: 0 marrón, 1 blanca, 2 negra.
@@ -2857,7 +3025,7 @@ mod ui {
             p.rect_filled(destino.translate(vec2(d * 0.3, d)), 4.0, Color32::from_black_alpha(a));
         }
         skin::imagen(p, skin::obtener(ui.ctx()).capa_para(color_capa, cap.x * ui.ctx().pixels_per_point()), destino, Color32::WHITE);
-        resp.on_hover_text(format!("{}\nPosición: {} de 8 (tirá hacia abajo para dar más volumen).", info_barra(label), v as i32));
+        resp.ayuda(trf!("{}\nPosición: {} de 8 (tirá hacia abajo para dar más volumen).", "{}\nPosition: {} of 8 (pull down for more volume).", info_barra(label), v as i32));
     }
 
     // ───────────────────────── canal de cada motor ─────────────────────────
@@ -2987,7 +3155,7 @@ mod ui {
             let p = ui.painter();
             skin::imagen(p, sk.led_para(if !encendido { 4 } else if rotulo == "LIBRARY" { 3 } else { 0 }, 18.0 * esc_actual(ui)), Rect::from_center_size(pos2(rect.left() + 7.0, rect.center().y), vec2(18.0, 18.0)), Color32::WHITE);
             p.text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, rotulo, skin::f_cond(11.5), if encendido { SERIGRAFIA } else { Color32::from_rgb(160, 162, 158) });
-            resp.on_hover_text(info_fila(rotulo))
+            resp.ayuda(info_fila(rotulo))
         };
         if let Some(rotulo) = sintesis {
             if led(ui, rotulo, !on).clicked() && on {
@@ -3011,7 +3179,7 @@ mod ui {
             let texto = if est.cargando {
                 "cargando…".to_string()
             } else if est.nombre.is_empty() {
-                "elegí en el LCD".to_string()
+                tr!("elegí en el LCD", "choose on the LCD").to_string()
             } else {
                 est.nombre.clone()
             };
@@ -3019,7 +3187,7 @@ mod ui {
             let pt = ui.painter().with_clip_rect(rect);
             let galley = pt.layout(texto, skin::f_cond(10.0), Color32::from_rgb(200, 232, 205), ancho - 4.0);
             pt.galley(rect.left_top() + vec2(3.0, 1.0), galley, Color32::WHITE);
-            if resp.on_hover_text("Ver la lista en el LCD").clicked() {
+            if resp.ayuda(tr!("Ver la lista en el LCD", "See the list on the LCD")).clicked() {
                 fijar_foco(ui.ctx(), Some(motor));
                 fijar_expandido(ui.ctx(), true);
             }
@@ -3089,6 +3257,10 @@ mod ui {
         painter.rect_filled(rect, 2.5, DISPLAY_BG);
         grad_v(painter, rect.shrink(1.0), Color32::from_rgba_unmultiplied(70, 110, 200, 10), Color32::from_rgba_unmultiplied(0, 0, 0, 40));
 
+        if let Some((motor, x)) = pedido_vivo(ui.ctx()) {
+            lcd_girando(ui, hub, rect, motor, &x);
+            return;
+        }
         // Las listas (bibliotecas y presets) se pueden ampliar: botón EXP o doble clic en el LCD.
         let lista_activa = foco_crudo(ui.ctx()) == 3 || leer_foco(ui.ctx()).is_some_and(|m| usa_biblioteca(p, m));
         if lista_activa {
@@ -3097,7 +3269,7 @@ mod ui {
                 fijar_expandido(ui.ctx(), true);
             }
             if expandido(ui.ctx()) {
-                lcd_aviso(ui, rect, "LISTA", if foco_crudo(ui.ctx()) == 3 { "PRESETS" } else { "BIBLIOTECAS" });
+                lcd_aviso(ui, rect, tr!("LISTA", "LIST"), if foco_crudo(ui.ctx()) == 3 { tr!("PRESETS", "PRESETS") } else { tr!("BIBLIOTECAS", "LIBRARIES") });
                 return;
             }
         }
@@ -3141,7 +3313,17 @@ mod ui {
         let k_ = rect.height() / 99.0; // crece con la pantalla: al agrandar el módulo la letra acompaña
         let (x, y) = (rect.left() + 8.0 * k_, rect.top());
         let programa = (1..=4).contains(&activo);
-        let (numero, nombre) = if programa { (format!("P:{activo}"), PROGRAM_NAMES[activo as usize - 1].to_uppercase()) } else { ("--".to_string(), "MANUAL".to_string()) };
+        let de_fabrica = fabrica(ui.ctx(), hub);
+        let (numero, nombre) = if !programa {
+            ("--".to_string(), "MANUAL".to_string())
+        } else if de_fabrica.is_empty() {
+            (format!("P:{activo}"), program_names()[activo as usize - 1].to_uppercase())
+        } else {
+            let g: usize = ui.ctx().data(|d| d.get_temp(egui::Id::new(ID_FABRICA_POS))).unwrap_or(0);
+            // El nombre del preset empieza con «S4 A »: en la pantalla va el del programa.
+            let n = de_fabrica.get(&g).map_or(tr!("(vacío)", "(empty)").to_string(), |n| n.splitn(3, ' ').last().unwrap_or(n).to_string());
+            (lugar_fabrica(g), n)
+        };
         painter.text(pos2(x, y + 2.0 * k_), Align2::LEFT_TOP, numero, skin::f_px_b(16.0 * k_), DISPLAY_INK);
         painter.text(pos2(rect.right() - 7.0, y + 4.0 * k_), Align2::RIGHT_TOP, split, skin::f_px(10.0 * k_), DISPLAY_INK);
         painter.text(pos2(x, y + 17.0 * k_), Align2::LEFT_TOP, nombre, skin::f_px_b(20.0 * k_), DISPLAY_INK);
@@ -3173,7 +3355,14 @@ mod ui {
                 }
             }
             let est = hub.estado(motor);
-            let sonido = if usa_biblioteca(p, motor) && !est.nombre.is_empty() { est.nombre.clone() } else { nombre_motor(p, motor).to_string() };
+            // El órgano dice siempre de dónde sale el sonido.
+            let sonido = match (motor, usa_biblioteca(p, motor) && !est.nombre.is_empty()) {
+                (engine::MotorSel::Organ, true) => format!("SMP {}", est.nombre),
+                (engine::MotorSel::Organ, false) if usa_biblioteca(p, motor) => tr!("SMP (elegí una)", "SMP (choose one)").to_string(),
+                (engine::MotorSel::Organ, false) => tr!("MOTOR B3", "B3 ENGINE").to_string(),
+                (_, true) => est.nombre.clone(),
+                (_, false) => nombre_motor(p, motor).to_string(),
+            };
             // el órgano de síntesis deja lugar a sus tiradores a la derecha
             let graficos = motor == engine::MotorSel::Organ && !usa_biblioteca(p, motor);
             let tope = rect.right() - k_ * if graficos { 62.0 } else if split.is_empty() { 4.0 } else { 24.0 };
@@ -3445,7 +3634,7 @@ mod ui {
         if lcd_tecla_roja(ui, Rect::from_min_size(pos2(rect.right() - 74.0, rect.top() + 3.0), vec2(32.0, 13.0)), egui::Id::new(("nordicoe-lcd-exp", motor as u8)), "EXP") {
             fijar_expandido(&ctx, true);
         }
-        if lcd_boton(ui, Rect::from_min_size(pos2(rect.right() - 136.0, rect.top() + 3.0), vec2(58.0, 13.0)), egui::Id::new(("nordicoe-lcd-clase", motor as u8)), if sel_clase == 0 { "ALL" } else { clases[sel_clase - 1] }) {
+        if lcd_boton(ui, Rect::from_min_size(pos2(rect.right() - 136.0, rect.top() + 3.0), vec2(58.0, 13.0)), egui::Id::new(("nordicoe-lcd-clase", motor as u8)), if sel_clase == 0 { "ALL" } else { crate::idioma::categoria(clases[sel_clase - 1]) }) {
             sel_clase = (sel_clase + 1) % (clases.len() + 1);
             ctx.data_mut(|d| d.insert_temp(id_clase, sel_clase));
         }
@@ -3458,7 +3647,7 @@ mod ui {
         let area = Rect::from_min_max(pos2(rect.left() + 5.0, rect.top() + 39.0), pos2(rect.right() - 5.0, rect.bottom() - 2.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(campo), |ui| {
             estilo_lcd(ui);
-            ui.add_sized(campo.size(), egui::TextEdit::singleline(&mut busca).hint_text("buscar…").font(skin::f_px(14.4)).margin(egui::Margin::symmetric(4, 1)));
+            ui.add_sized(campo.size(), egui::TextEdit::singleline(&mut busca).hint_text(tr!("buscar…", "search…")).font(skin::f_px(14.4)).margin(egui::Margin::symmetric(4, 1)));
         });
         ctx.data_mut(|d| d.insert_temp(id_busca, busca.clone()));
         let filtro = busca.trim().to_lowercase();
@@ -3469,9 +3658,9 @@ mod ui {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.spacing_mut().interact_size.y = 15.0;
             if opciones.is_empty() {
-                ui.label(egui::RichText::new("No hay bibliotecas de esta\ncategoría (carpeta Bibliotecas).").font(skin::f_px(12.0)));
+                ui.label(egui::RichText::new(tr!("No hay bibliotecas de esta\ncategoría (carpeta Bibliotecas).", "No libraries in this\ncategory (Bibliotecas folder).")).font(skin::f_px(12.0)));
             } else if visibles.is_empty() {
-                ui.label(egui::RichText::new("sin resultados").font(skin::f_px(13.2)));
+                ui.label(egui::RichText::new(tr!("sin resultados", "no results")).font(skin::f_px(13.2)));
             } else {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(area.height()).show_rows(ui, 15.0, visibles.len(), |ui, rango| {
                     for k in rango {
@@ -3561,7 +3750,8 @@ mod ui {
                     _ => continue,
                 };
                 if let Ok(mut g) = guardado.lock() {
-                    *g = v.to_string();
+                    // Si el archivo del preset ya no está, queda guardada la biblioteca que lo reemplaza.
+                    *g = v.rsplit_once('|').and_then(|(r, n)| n.parse().ok().map(|n| hub::Hub::texto_de(&hub.ubicar(std::path::Path::new(r)), n))).unwrap_or_else(|| v.to_string());
                 }
                 if v.is_empty() {
                     hub.quitar_capa(motor, capa);
@@ -3612,7 +3802,7 @@ mod ui {
             ui.add_sized(campo.size(), egui::TextEdit::singleline(&mut nombre).hint_text("nombre…").font(skin::f_px(14.4)).margin(egui::Margin::symmetric(4, 1)));
         });
         ctx.data_mut(|d| d.insert_temp(id, nombre.clone()));
-        if lcd_boton(ui, Rect::from_min_size(pos2(rect.right() - 44.0, rect.top() + 19.0), vec2(39.0, 16.0)), egui::Id::new("nordicoe-lcd-guardar"), "SAVE") {
+        if lcd_boton(ui, Rect::from_min_size(pos2(rect.right() - 44.0, rect.top() + 19.0), vec2(39.0, 16.0)), egui::Id::new("nordicoe-lcd-guardar"), tr!("SAVE", "SAVE")) {
             let n = if nombre.trim().is_empty() { format!("Preset {}", lista.len() + 1) } else { nombre.clone() };
             if guardar_preset(p, &dir, &n).is_ok() {
                 ctx.data_mut(|d| d.insert_temp(id, nombre_limpio(&n)));
@@ -3626,9 +3816,9 @@ mod ui {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.spacing_mut().interact_size.y = 15.0;
             if lista.is_empty() {
-                ui.label(egui::RichText::new("Sin presets: poné un nombre\ny tocá SAVE.").font(skin::f_px(12.0)));
+                ui.label(egui::RichText::new(tr!("Sin presets: poné un nombre\ny tocá SAVE.", "No presets: type a name\nand press SAVE.")).font(skin::f_px(12.0)));
             } else if visibles.is_empty() {
-                ui.label(egui::RichText::new("sin resultados").font(skin::f_px(13.2)));
+                ui.label(egui::RichText::new(tr!("sin resultados", "no results")).font(skin::f_px(13.2)));
             } else {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(area.height()).show_rows(ui, 15.0, visibles.len(), |ui, rango| {
                     for k in rango {
@@ -3776,7 +3966,7 @@ mod ui {
         let pn = ui.painter();
         pn.text(rect.left_top() + vec2(8.0, 8.0), Align2::LEFT_TOP, titulo, skin::f_px(18.0), DISPLAY_INK);
         pn.text(rect.left_top() + vec2(8.0, 28.0), Align2::LEFT_TOP, sub, skin::f_px(20.4), DISPLAY_INK);
-        pn.text(rect.left_top() + vec2(8.0, 56.0), Align2::LEFT_TOP, "pantalla ampliada abierta", skin::f_px(13.2), DISPLAY_INK.linear_multiply(0.6));
+        pn.text(rect.left_top() + vec2(8.0, 56.0), Align2::LEFT_TOP, tr!("pantalla ampliada abierta", "enlarged screen open"), skin::f_px(13.2), DISPLAY_INK.linear_multiply(0.6));
     }
 
     /// Cursor de una columna de renglones.
@@ -3837,7 +4027,7 @@ mod ui {
         pn.text(pos2(zona.left() + 6.0, zona.center().y), Align2::LEFT_CENTER, etiqueta, skin::f_lcd(23.0), if resp.hovered() { Color32::WHITE } else { DISPLAY_INK });
         pn.rect_stroke(barra, 3.0, Stroke::new(1.5_f32, DISPLAY_INK.linear_multiply(0.6)), egui::StrokeKind::Inside);
         pn.rect_filled(Rect::from_min_max(barra.min + vec2(2.5, 2.5), pos2(barra.left() + 2.5 + (barra.width() - 5.0) * n, barra.bottom() - 2.5)), 2.0, DISPLAY_INK.linear_multiply(0.8));
-        pn.text(pos2(zona.right() - 4.0, zona.center().y), Align2::RIGHT_CENTER, param.normalized_value_to_string(n, true), skin::f_lcd(22.0), Color32::WHITE);
+        pn.text(pos2(zona.right() - 4.0, zona.center().y), Align2::RIGHT_CENTER, crate::idioma::valor(param.normalized_value_to_string(n, true)), skin::f_lcd(22.0), Color32::WHITE);
     }
 
     /// Renglón con un valor de texto que cambia con un clic (tipo, interruptores, pasos).
@@ -3860,7 +4050,7 @@ mod ui {
 
     /// Parámetro de pocos valores: un clic pasa al siguiente y después del último vuelve al primero.
     fn g_entero(ui: &mut egui::Ui, setter: &ParamSetter, cur: &mut Cur, param: &IntParam, etiqueta: &str, ayuda: &str) {
-        let valor = param.normalized_value_to_string(param.unmodulated_normalized_value(), true);
+        let valor = crate::idioma::valor(param.normalized_value_to_string(param.unmodulated_normalized_value(), true));
         if g_texto(ui, cur, etiqueta, &valor, ayuda) {
             let IntRange::Linear { min, max } = param.range() else { return };
             set_int(setter, param, if param.value() >= max { min } else { param.value() + 1 });
@@ -3890,15 +4080,21 @@ mod ui {
     }
 
     /// «Acerca de…»: el equipo que NORDICOe reúne y su ficha técnica.
+    #[cfg(feature = "colabora")]
+    fn p_boton(p: &egui::Painter, r: Rect, color: Color32) {
+        p.rect_filled(r, 6.0, color);
+        p.text(r.center(), Align2::CENTER_CENTER, tr!("COLABORAR", "SUPPORT"), skin::f_lcd(22.0), Color32::WHITE);
+    }
+
     fn g_acerca(ui: &mut egui::Ui, ctx: &egui::Context, area: Rect) {
-        const FICHA: [(&str, &str); 7] = [
-            ("ÓRGANO PROPIO", "Motor tonewheel: drawbars, percusión, vibrato / chorus y Leslie"),
-            ("SINTETIZADOR PROPIO", "Filtro, envolventes, LFO, arpegiador, unísono y FM"),
-            ("PIANOS PROPIOS", "Acústico modal y eléctricos, más las bibliotecas"),
-            ("BIBLIOTECAS SF2", "SoundFont, cada una a nombre de su autor"),
-            ("PANEL Y CONTROLES 1:1", "Como en el instrumento, con efectos propios"),
-            ("DINÁMICA Y PESO", "Calibrados para acercarse a un piano real"),
-            ("PARA EL VIVO", "Split, MIDI learn, uso standalone, CLAP y VST3 (Rust)"),
+        let ficha: [(&str, &str); 7] = [
+            (tr!("ÓRGANO PROPIO", "OWN ORGAN"), tr!("Motor tonewheel: drawbars, percusión, vibrato / chorus y Leslie", "Tonewheel engine: drawbars, percussion, vibrato / chorus and Leslie")),
+            (tr!("SINTETIZADOR PROPIO", "OWN SYNTHESIZER"), tr!("Filtro, envolventes, LFO, arpegiador, unísono y FM", "Filter, envelopes, LFO, arpeggiator, unison and FM")),
+            (tr!("PIANOS PROPIOS", "OWN PIANOS"), tr!("Acústico modal y eléctricos, más las bibliotecas", "Modal acoustic and electrics, plus the libraries")),
+            (tr!("BIBLIOTECAS SF2", "SF2 LIBRARIES"), tr!("SoundFont, cada una a nombre de su autor", "SoundFonts, each one credited to its author")),
+            (tr!("PANEL Y CONTROLES 1:1", "1:1 PANEL AND CONTROLS"), tr!("Como en el instrumento, con efectos propios", "As on the instrument, with its own effects")),
+            (tr!("DINÁMICA Y PESO", "DYNAMICS AND WEIGHT"), tr!("Calibrados para acercarse a un piano real", "Calibrated to get close to a real piano")),
+            (tr!("PARA EL VIVO", "FOR PLAYING LIVE"), tr!("Split, MIDI learn, uso standalone, CLAP y VST3 (Rust)", "Split, MIDI learn, standalone use, CLAP and VST3 (Rust)")),
         ];
         let sk = skin::obtener(ctx);
         let w = (area.width() * 0.48).min(area.height() * 16.0 / 9.0);
@@ -3906,12 +4102,28 @@ mod ui {
         skin::imagen(ui.painter(), &sk.acerca, foto, Color32::WHITE);
         let p = ui.painter();
         p.rect_stroke(foto, 6.0, Stroke::new(1.5_f32, DISPLAY_INK.linear_multiply(0.5)), egui::StrokeKind::Outside);
+        #[cfg(feature = "colabora")]
+        {
+            let b = Rect::from_min_size(pos2(foto.center().x + 6.0, foto.bottom() + 54.0), vec2(foto.width() / 2.0 - 6.0, 34.0));
+            let resp = ui.interact(b, egui::Id::new("acerca-colaborar"), Sense::click());
+            p_boton(ui.painter(), b, if resp.hovered() { Color32::from_rgb(226, 52, 44) } else { Color32::from_rgb(196, 34, 30) });
+            if resp.clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(COL_ABIERTA), true));
+            }
+        }
+        // Los botones van debajo del texto, sin tapar el dibujo.
+        let b = Rect::from_min_size(pos2(foto.left(), foto.bottom() + 54.0), vec2(foto.width() / 2.0 - 6.0, 34.0));
+        if g_boton(ui, b, "idioma", if crate::idioma::ingles() { "LANGUAGE: ENGLISH" } else { "IDIOMA: ESPAÑOL" }, false) {
+            crate::idioma::poner(!crate::idioma::ingles());
+            ui.ctx().request_repaint();
+        }
+        let p = ui.painter();
         let x = foto.right() + 18.0;
         let ancho = area.right() - x;
         let mut y = area.top();
         p.text(pos2(x, y), Align2::LEFT_TOP, format!("NORDICOe electric  ·  v{}", env!("CARGO_PKG_VERSION")), skin::f_lcd(23.0), DISPLAY_INK);
         y += 34.0;
-        for (titulo, texto) in FICHA {
+        for (titulo, texto) in ficha {
             p.text(pos2(x, y), Align2::LEFT_TOP, titulo, skin::f_lcd(16.0), DISPLAY_INK.linear_multiply(0.6));
             y += 17.0;
             let g = p.layout(texto.to_string(), skin::f_lcd(17.0), DISPLAY_INK, ancho);
@@ -3919,11 +4131,11 @@ mod ui {
             p.galley(pos2(x, y), g, DISPLAY_INK);
             y += alto + 6.0;
         }
-        p.text(pos2(area.left(), foto.bottom() + 12.0), Align2::LEFT_TOP, "Mucho más que un lector de librerías Nord.\nCreado por Matías (Meteoro) · 2026 · uso personal", skin::f_lcd(18.0), DISPLAY_INK.linear_multiply(0.75));
+        p.text(pos2(area.left(), foto.bottom() + 12.0), Align2::LEFT_TOP, tr!("Órgano, pianos y sintetizador en un solo instrumento.\nCreado por Gustavo Silva (Meteoro) · 2026 · uso personal", "Organ, pianos and synthesizer in one instrument.\nCreated by Gustavo Silva (Meteoro) · 2026 · personal use"), skin::f_lcd(18.0), DISPLAY_INK.linear_multiply(0.75));
     }
 
     /// La pantalla grande: editor del Sample Synth / Piano o menú de ajustes.
-    fn pantalla_grande(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>, ventana: Rect) {
+    fn pantalla_contenido(ui: &mut egui::Ui, ctx: &egui::Context, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>, ventana: Rect) {
         let Some(modo) = modo_grande(ctx) else { return };
         let ancho = (ventana.width() - 80.0).min(1240.0);
         let alto = (ventana.height() - 60.0).min(500.0);
@@ -3968,24 +4180,31 @@ mod ui {
             ModoG::Editor(PanelUser::Sample) if !usa_biblioteca(p, engine::MotorSel::Sample) && p.strings_sel.value() == StringsChoice::Synth => ("SYNTH  ·  EDIT", vec!["SOUND", "ENVELOPES", "SAVE", "LFO · ARP"]),
             ModoG::Editor(PanelUser::Sample) => ("SAMPLE SYNTH  ·  EDIT", vec!["SOUND", "MOD · FX", "SAVE"]),
             ModoG::Editor(PanelUser::Piano) => ("PIANO  ·  EDIT", vec!["SOUND", "MOD · FX", "SAVE"]),
-            ModoG::Menu => ("MENU  ·  AJUSTES", vec!["ORGAN", "PERC · CLICK", "ROTARY · EQ", "MIDI LEARN", "LIBRARIES", "SORT", "DISPLAY", "SPLIT", "CATEGORÍAS"]),
+            ModoG::Menu => {
+                let mut t = vec!["ORGAN", "PERC · CLICK", "ROTARY · EQ", "MIDI LEARN", "LIBRARIES", "SORT", "DISPLAY", "SPLIT", tr!("CATEGORÍAS", "CATEGORIES")];
+                // Solo suelto: dentro de un DAW el audio y el MIDI los maneja el DAW.
+                if en_standalone() {
+                    t.push("AUDIO · MIDI");
+                }
+                (tr!("MENU  ·  AJUSTES", "MENU  ·  SETTINGS"), t)
+            }
             ModoG::Lista(m) => {
                 let mut t = vec!["ALL"];
                 t.extend(hub.clases(m).iter().copied());
-                (match m { engine::MotorSel::Organ => "ORGAN  ·  BIBLIOTECAS", engine::MotorSel::Piano => "PIANO  ·  BIBLIOTECAS", engine::MotorSel::Sample => "SAMPLE SYNTH  ·  BIBLIOTECAS" }, t)
+                (match m { engine::MotorSel::Organ => tr!("ORGAN  ·  BIBLIOTECAS", "ORGAN  ·  LIBRARIES"), engine::MotorSel::Piano => tr!("PIANO  ·  BIBLIOTECAS", "PIANO  ·  LIBRARIES"), engine::MotorSel::Sample => tr!("SAMPLE SYNTH  ·  BIBLIOTECAS", "SAMPLE SYNTH  ·  LIBRARIES") }, t)
             }
-            ModoG::Presets => ("PRESETS  ·  CARGAR Y GUARDAR", vec!["PRESETS"]),
+            ModoG::Presets => (tr!("PRESETS  ·  CARGAR Y GUARDAR", "PRESETS  ·  LOAD AND SAVE"), vec!["PRESETS"]),
             ModoG::OrganFx => ("ORGAN LIBRARY  ·  RACK FX", vec!["AGING", "PREAMP", "LESLIE", "SPRING"]),
-            ModoG::Bancos => ("BANCOS USER", vec!["GUARDAR", "CARGAR", "QUÉ GUARDA"]),
-            ModoG::Inicio => ("NORDICOe  ·  LIBRERÍAS Y BANCOS", vec!["LIBRERÍAS", "BANCOS USER", "CARGAR", "ACOMODAR", "AJUSTES", "GUÍA", "ACERCA DE"]),
-            ModoG::Guia => ("NORDICOe  ·  GUÍA", vec!["ORGAN", "PIANO", "SAMPLE", "EFFECTS", "PROGRAM", "AJUSTES"]),
+            ModoG::Bancos => (tr!("BANCOS USER", "USER BANKS"), vec![tr!("GUARDAR", "SAVE"), tr!("CARGAR", "LOAD"), tr!("QUÉ GUARDA", "WHAT IS SAVED")]),
+            ModoG::Inicio => (tr!("NORDICOe  ·  LIBRERÍAS Y BANCOS", "NORDICOe  ·  LIBRARIES AND BANKS"), vec![tr!("LIBRERÍAS", "LIBRARIES"), tr!("BANCOS USER", "USER BANKS"), tr!("CARGAR", "LOAD"), tr!("ACOMODAR", "ARRANGE"), tr!("AJUSTES", "SETTINGS"), tr!("GUÍA", "GUIDE"), tr!("ACERCA DE", "ABOUT")]),
+            ModoG::Guia => (tr!("NORDICOe  ·  GUÍA", "NORDICOe  ·  GUIDE"), vec!["ORGAN", "PIANO", "SAMPLE", "EFFECTS", "PROGRAM", tr!("GUARDAR", "SAVE"), tr!("AJUSTES", "SETTINGS")]),
         };
         let cabeza = Rect::from_min_max(r.left_top() + vec2(20.0, 12.0), pos2(r.right() - 340.0, r.top() + 50.0));
         ui.painter().rect_filled(cabeza, 2.0, DISPLAY_INK);
         ui.painter().with_clip_rect(cabeza).text(cabeza.center(), Align2::CENTER_CENTER, titulo, skin::f_lcd(30.0), DISPLAY_BG);
         ui.painter().line_segment([pos2(r.left() + 16.0, r.top() + 60.0), pos2(r.right() - 16.0, r.top() + 60.0)], Stroke::new(1.0_f32, DISPLAY_INK.linear_multiply(0.35)));
         // La guía, a mano desde cualquier pantalla.
-        if !matches!(modo, ModoG::Guia) && g_boton(ui, Rect::from_min_size(pos2(r.right() - 288.0, r.top() + 12.0), vec2(126.0, 38.0)), "guia", "GUÍA", false) {
+        if !matches!(modo, ModoG::Guia) && g_boton(ui, Rect::from_min_size(pos2(r.right() - 288.0, r.top() + 12.0), vec2(126.0, 38.0)), "guia", tr!("GUÍA", "GUIDE"), false) {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_MENU), false));
             fijar_expandido(ctx, false);
             ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), 7_i32));
@@ -4035,8 +4254,10 @@ mod ui {
             ModoG::OrganFx => g_organ_fx(ui, setter, p, hub, pag, &mut a, &mut b),
             ModoG::Menu if pag == 5 => g_clasificar(ui, hub, area),
             ModoG::Menu if pag == 8 => g_categorias(ui, p, hub, area),
+            ModoG::Menu if pag == 9 => g_audio_midi(ui, area),
             ModoG::Menu => g_pagina_menu(ui, setter, p, hub, pag, area, &mut a, &mut b),
-            ModoG::Guia if pag == 5 => {
+            ModoG::Guia if pag == 5 => guia_guardar(ui, ctx, area),
+            ModoG::Guia if pag == 6 => {
                 // AJUSTES: el menú de siempre
                 ctx.data_mut(|d| {
                     d.insert_temp(egui::Id::new(("g-pag", 96)), 0_usize);
@@ -4050,7 +4271,7 @@ mod ui {
                 1 => {
                     let id = egui::Id::new("g-inicio-banco");
                     let sub: usize = ctx.data(|d| d.get_temp(id)).unwrap_or(1);
-                    for (i, nombre) in ["GUARDAR", "CARGAR", "QUÉ GUARDA"].into_iter().enumerate() {
+                    for (i, nombre) in [tr!("GUARDAR", "SAVE"), tr!("CARGAR", "LOAD"), tr!("QUÉ GUARDA", "WHAT IS SAVED")].into_iter().enumerate() {
                         let rb = Rect::from_min_size(pos2(area.left() + i as f32 * 208.0, area.top()), vec2(200.0, 36.0));
                         if g_boton(ui, rb, &format!("ini-banco{i}"), nombre, i == sub) {
                             ctx.data_mut(|d| d.insert_temp(id, i));
@@ -4077,7 +4298,7 @@ mod ui {
         let pie_y = r.bottom() - 46.0;
         ui.painter().line_segment([pos2(r.left() + 16.0, pie_y - 6.0), pos2(r.right() - 16.0, pie_y - 6.0)], Stroke::new(1.0_f32, DISPLAY_INK.linear_multiply(0.25)));
         let ayuda: String = ctx.data(|d| d.get_temp::<String>(egui::Id::new("g-ayuda"))).unwrap_or_default();
-        ui.painter().with_clip_rect(Rect::from_min_max(pos2(r.left() + 20.0, pie_y), pos2(r.right() - 330.0, r.bottom()))).text(pos2(r.left() + 24.0, pie_y + 20.0), Align2::LEFT_CENTER, if ayuda.is_empty() && matches!(modo, ModoG::Guia) { "Pasá el mouse por el dibujo o elegí un control".to_string() } else if ayuda.is_empty() { "Arrastrá una barra · doble clic = valor de fábrica".to_string() } else { ayuda }, skin::f_lcd(19.0), DISPLAY_INK.linear_multiply(0.7));
+        ui.painter().with_clip_rect(Rect::from_min_max(pos2(r.left() + 20.0, pie_y), pos2(r.right() - 330.0, r.bottom()))).text(pos2(r.left() + 24.0, pie_y + 20.0), Align2::LEFT_CENTER, if ayuda.is_empty() && matches!(modo, ModoG::Guia) { tr!("Pasá el mouse por el dibujo o elegí un control", "Move the mouse over the drawing or choose a control").to_string() } else if ayuda.is_empty() { tr!("Arrastrá una barra · doble clic = valor de fábrica", "Drag a bar · double click = factory value").to_string() } else { ayuda }, skin::f_lcd(19.0), DISPLAY_INK.linear_multiply(0.7));
         if g_boton(ui, Rect::from_min_size(pos2(r.right() - 306.0, pie_y + 2.0), vec2(282.0, 36.0)), "fuente", &format!("FONT: {}", skin::FUENTES_LCD[skin::fuente_lcd()].1), false) {
             skin::fijar_fuente_lcd(skin::fuente_lcd() + 1);
         }
@@ -4098,20 +4319,20 @@ mod ui {
         match (k, pag) {
             (PanelUser::Sample, 3) if !lib && p.strings_sel.value() == StringsChoice::Synth => {
                 g_seccion(ui, a, "LFO");
-                g_entero(ui, setter, a, &p.sy_lfot, "TARGET", "TARGET: qué mueve el LFO: el timbre, el filtro o la altura.");
-                g_entero(ui, setter, a, &p.sy_lfos, "SHAPE", "SHAPE: forma del LFO.");
-                g_barra(ui, setter, a, &p.sy_lfor, "RATE", "RATE: velocidad del LFO.");
-                g_barra(ui, setter, a, &p.sy_lfoa, "AMOUNT", "AMOUNT: cuánto mueve el destino.");
-                g_entero(ui, setter, a, &p.sy_vibm, "VIBRATO", "VIBRATO: apagado, siempre, con retardo o con la rueda de modulación.");
-                g_barra(ui, setter, a, &p.sy_vibr, "VIB RATE", "Velocidad del vibrato.");
-                g_barra(ui, setter, a, &p.sy_viba, "VIB DEPTH", "Profundidad del vibrato.");
+                g_entero(ui, setter, a, &p.sy_lfot, "TARGET", tr!("TARGET: qué mueve el LFO: el timbre, el filtro o la altura.", "TARGET: what the LFO moves: timbre, filter or pitch."));
+                g_entero(ui, setter, a, &p.sy_lfos, "SHAPE", tr!("SHAPE: forma del LFO.", "SHAPE: LFO waveform."));
+                g_barra(ui, setter, a, &p.sy_lfor, "RATE", tr!("RATE: velocidad del LFO.", "RATE: LFO speed."));
+                g_barra(ui, setter, a, &p.sy_lfoa, "AMOUNT", tr!("AMOUNT: cuánto mueve el destino.", "AMOUNT: how much it moves the target."));
+                g_entero(ui, setter, a, &p.sy_vibm, "VIBRATO", tr!("VIBRATO: apagado, siempre, con retardo o con la rueda de modulación.", "VIBRATO: off, always, delayed or with the mod wheel."));
+                g_barra(ui, setter, a, &p.sy_vibr, "VIB RATE", tr!("Velocidad del vibrato.", "Vibrato speed."));
+                g_barra(ui, setter, a, &p.sy_viba, "VIB DEPTH", tr!("Profundidad del vibrato.", "Vibrato depth."));
                 g_seccion(ui, b, "VOICE");
-                g_entero(ui, setter, b, &p.sy_mono, "MODE", "MODE: polifónico, mono (reataca) o legato (no reataca).");
-                g_barra(ui, setter, b, &p.sy_glide, "GLIDE", "GLIDE: cuánto tarda en llegar a la nota nueva.");
-                g_entero(ui, setter, b, &p.sy_uni, "UNISON", "UNISON: voces desafinadas y abiertas en estéreo (0 a 3).");
+                g_entero(ui, setter, b, &p.sy_mono, "MODE", tr!("MODE: polifónico, mono (reataca) o legato (no reataca).", "MODE: poly, mono (retriggers) or legato (does not retrigger)."));
+                g_barra(ui, setter, b, &p.sy_glide, "GLIDE", tr!("GLIDE: cuánto tarda en llegar a la nota nueva.", "GLIDE: how long it takes to reach the new note."));
+                g_entero(ui, setter, b, &p.sy_uni, "UNISON", tr!("UNISON: voces desafinadas y abiertas en estéreo (0 a 3).", "UNISON: detuned voices spread in stereo (0 to 3)."));
                 g_seccion(ui, b, "ARPEGGIATOR");
                 let actual = if p.sy_arp.value() { engine::synth::ARP_DIRECCIONES[p.sy_arpd.value() as usize] } else { "OFF" };
-                if g_texto(ui, b, "ARP", actual, "ARP: apagado, sube, baja, sube y baja o al azar.") {
+                if g_texto(ui, b, "ARP", actual, tr!("ARP: apagado, sube, baja, sube y baja o al azar.", "ARP: off, up, down, up and down or random.")) {
                     let ultima = engine::synth::ARP_DIRECCIONES.len() as i32 - 1;
                     if !p.sy_arp.value() {
                         set_int(setter, &p.sy_arpd, 0);
@@ -4122,139 +4343,139 @@ mod ui {
                         set_bool(setter, &p.sy_arp, false);
                     }
                 }
-                g_entero(ui, setter, b, &p.sy_arpr, "RANGE", "RANGE: octavas que recorre el arpegio.");
-                g_barra(ui, setter, b, &p.sy_bpm, "TEMPO", "TEMPO: una nota por semicorchea.");
+                g_entero(ui, setter, b, &p.sy_arpr, "RANGE", tr!("RANGE: octavas que recorre el arpegio.", "RANGE: octaves the arpeggio covers."));
+                g_barra(ui, setter, b, &p.sy_bpm, "TEMPO", tr!("TEMPO: una nota por semicorchea.", "TEMPO: one note per sixteenth."));
             }
             (PanelUser::Sample, 0) if !lib && p.strings_sel.value() == StringsChoice::Synth => {
                 g_seccion(ui, a, "OSCILLATOR");
-                if g_texto(ui, a, "TYPE", "SYNTH", "TYPE: Ensemble, Synth, Choir u Orchestra.") {
+                if g_texto(ui, a, "TYPE", "SYNTH", tr!("TYPE: Ensemble, Synth, Choir u Orchestra.", "TYPE: Ensemble, Synth, Choir or Orchestra.")) {
                     aplicar_tipo(setter, p, StringsChoice::Choir);
                 }
-                g_entero(ui, setter, a, &p.sy_wave, "WAVE", "WAVE: forma de onda del oscilador.");
-                g_barra(ui, setter, a, &p.sy_ctrl, "CTRL", "CTRL: timbre. Ancho del pulso, relación del sync, desafinación del super o forma de la onda.");
-                g_barra(ui, setter, a, &p.sy_coarse, "PITCH", "PITCH: transporte en semitonos.");
-                g_barra(ui, setter, a, &p.sy_fine, "FINE", "FINE: afinación fina en cents.");
-                g_barra(ui, setter, a, &p.sy_oamt, "OSC ENV", "OSC ENV: cuánto mueve la envolvente del oscilador (negativo = al revés).");
-                if g_texto(ui, a, "ENV TO", if p.sy_opitch.value() { "PITCH" } else { "CTRL" }, "A dónde va la envolvente del oscilador: a la altura o al timbre.") {
+                g_entero(ui, setter, a, &p.sy_wave, "WAVE", tr!("WAVE: forma de onda del oscilador.", "WAVE: oscillator waveform."));
+                g_barra(ui, setter, a, &p.sy_ctrl, "CTRL", tr!("CTRL: timbre. Ancho del pulso, relación del sync, desafinación del super o forma de la onda.", "CTRL: timbre. Pulse width, sync ratio, super detune or wave shape."));
+                g_barra(ui, setter, a, &p.sy_coarse, "PITCH", tr!("PITCH: transporte en semitonos.", "PITCH: transpose in semitones."));
+                g_barra(ui, setter, a, &p.sy_fine, "FINE", tr!("FINE: afinación fina en cents.", "FINE: fine tuning in cents."));
+                g_barra(ui, setter, a, &p.sy_oamt, "OSC ENV", tr!("OSC ENV: cuánto mueve la envolvente del oscilador (negativo = al revés).", "OSC ENV: how much the oscillator envelope moves (negative = inverted)."));
+                if g_texto(ui, a, "ENV TO", if p.sy_opitch.value() { "PITCH" } else { "CTRL" }, tr!("A dónde va la envolvente del oscilador: a la altura o al timbre.", "Where the oscillator envelope goes: to pitch or to timbre.")) {
                     set_bool(setter, &p.sy_opitch, !p.sy_opitch.value());
                 }
                 g_seccion(ui, b, "FILTER");
-                g_entero(ui, setter, b, &p.sy_ftype, "TYPE", "TYPE: LP12, LP24, escalera, pasabajos+pasaaltos, pasabanda o pasaaltos.");
-                g_barra(ui, setter, b, &p.sy_cutoff, "CUTOFF", "CUTOFF: frecuencia de corte.");
-                g_barra(ui, setter, b, &p.sy_reso, "RESO", "RESO: resonancia. En LP+HP mueve el pasaaltos.");
-                g_entero(ui, setter, b, &p.sy_track, "KB TRACK", "KB TRACK: cuánto sigue el corte a la altura de la nota.");
-                g_entero(ui, setter, b, &p.sy_drive, "DRIVE", "DRIVE: saturación antes del filtro.");
-                g_barra(ui, setter, b, &p.sy_famt, "ENV AMT", "ENV AMT: cuánto abre el filtro su envolvente.");
+                g_entero(ui, setter, b, &p.sy_ftype, "TYPE", tr!("TYPE: LP12, LP24, escalera, pasabajos+pasaaltos, pasabanda o pasaaltos.", "TYPE: LP12, LP24, ladder, low+high pass, band pass or high pass."));
+                g_barra(ui, setter, b, &p.sy_cutoff, "CUTOFF", tr!("CUTOFF: frecuencia de corte.", "CUTOFF: cutoff frequency."));
+                g_barra(ui, setter, b, &p.sy_reso, "RESO", tr!("RESO: resonancia. En LP+HP mueve el pasaaltos.", "RESO: resonance. In LP+HP it moves the high pass."));
+                g_entero(ui, setter, b, &p.sy_track, "KB TRACK", tr!("KB TRACK: cuánto sigue el corte a la altura de la nota.", "KB TRACK: how much the cutoff follows the note pitch."));
+                g_entero(ui, setter, b, &p.sy_drive, "DRIVE", tr!("DRIVE: saturación antes del filtro.", "DRIVE: saturation before the filter."));
+                g_barra(ui, setter, b, &p.sy_famt, "ENV AMT", tr!("ENV AMT: cuánto abre el filtro su envolvente.", "ENV AMT: how much its envelope opens the filter."));
             }
             (PanelUser::Sample, 1) if !lib && p.strings_sel.value() == StringsChoice::Synth => {
                 g_seccion(ui, a, "AMP ENVELOPE");
-                g_barra(ui, setter, a, &p.sy_aatt, "ATTACK", "ATTACK: tiempo hasta el volumen pleno.");
-                g_barra(ui, setter, a, &p.sy_adec, "DECAY", "DECAY: cuánto tarda en apagarse con la tecla apretada; INF = se sostiene.");
-                g_barra(ui, setter, a, &p.sy_arel, "RELEASE", "RELEASE: cuánto tarda en apagarse al soltar.");
-                g_entero(ui, setter, a, &p.sy_avel, "VELOCITY", "VELOCITY: cuánto pesa la fuerza de la tecla en el volumen (0 a 3).");
-                g_barra(ui, setter, a, &p.strings_level, "LEVEL", "LEVEL: volumen del Sample Synth en la mezcla.");
+                g_barra(ui, setter, a, &p.sy_aatt, "ATTACK", tr!("ATTACK: tiempo hasta el volumen pleno.", "ATTACK: time to full volume."));
+                g_barra(ui, setter, a, &p.sy_adec, "DECAY", tr!("DECAY: cuánto tarda en apagarse con la tecla apretada; INF = se sostiene.", "DECAY: how long it takes to fade with the key held; INF = sustains."));
+                g_barra(ui, setter, a, &p.sy_arel, "RELEASE", tr!("RELEASE: cuánto tarda en apagarse al soltar.", "RELEASE: how long it takes to fade after release."));
+                g_entero(ui, setter, a, &p.sy_avel, "VELOCITY", tr!("VELOCITY: cuánto pesa la fuerza de la tecla en el volumen (0 a 3).", "VELOCITY: how much key strength affects volume (0 to 3)."));
+                g_barra(ui, setter, a, &p.strings_level, "LEVEL", tr!("LEVEL: volumen del Sample Synth en la mezcla.", "LEVEL: Sample Synth volume in the mix."));
                 g_seccion(ui, b, "FILTER ENVELOPE");
-                g_barra(ui, setter, b, &p.sy_fatt, "ATTACK", "Ataque de la envolvente del filtro.");
-                g_barra(ui, setter, b, &p.sy_fdec, "DECAY", "Caída de la envolvente del filtro; INF = se queda abierto.");
-                g_barra(ui, setter, b, &p.sy_frel, "RELEASE", "Suelta de la envolvente del filtro.");
-                if g_texto(ui, b, "VELOCITY", if p.sy_fvel.value() { "ON" } else { "OFF" }, "VELOCITY: tocar más fuerte abre más el filtro.") {
+                g_barra(ui, setter, b, &p.sy_fatt, "ATTACK", tr!("Ataque de la envolvente del filtro.", "Attack of the filter envelope."));
+                g_barra(ui, setter, b, &p.sy_fdec, "DECAY", tr!("Caída de la envolvente del filtro; INF = se queda abierto.", "Decay of the filter envelope; INF = stays open."));
+                g_barra(ui, setter, b, &p.sy_frel, "RELEASE", tr!("Suelta de la envolvente del filtro.", "Release of the filter envelope."));
+                if g_texto(ui, b, "VELOCITY", if p.sy_fvel.value() { "ON" } else { "OFF" }, tr!("VELOCITY: tocar más fuerte abre más el filtro.", "VELOCITY: playing harder opens the filter more.")) {
                     set_bool(setter, &p.sy_fvel, !p.sy_fvel.value());
                 }
                 g_seccion(ui, b, "OSC ENVELOPE");
-                g_barra(ui, setter, b, &p.sy_oatt, "ATTACK", "Ataque de la envolvente del oscilador.");
-                g_barra(ui, setter, b, &p.sy_odec, "DECAY", "Caída de la envolvente del oscilador.");
+                g_barra(ui, setter, b, &p.sy_oatt, "ATTACK", tr!("Ataque de la envolvente del oscilador.", "Attack of the oscillator envelope."));
+                g_barra(ui, setter, b, &p.sy_odec, "DECAY", tr!("Caída de la envolvente del oscilador.", "Decay of the oscillator envelope."));
             }
             (PanelUser::Sample, 0) if !lib => {
                 g_seccion(ui, a, "OSCILLATOR");
                 let tipos = [StringsChoice::Ensemble, StringsChoice::Synth, StringsChoice::Choir, StringsChoice::Orchestra];
                 let nombres = ["ENSEMBLE", "SYNTH", "CHOIR", "ORCHESTRA"];
                 let i = tipos.iter().position(|t| *t == p.strings_sel.value()).unwrap_or(0);
-                if g_texto(ui, a, "TYPE", nombres[i], "TYPE: Ensemble, Synth, Choir u Orchestra. Cargar un tipo trae su plantilla (vibrato, filtro, ruido de arco) y después se retoca.") {
+                if g_texto(ui, a, "TYPE", nombres[i], tr!("TYPE: Ensemble, Synth, Choir u Orchestra. Cargar un tipo trae su plantilla (vibrato, filtro, ruido de arco) y después se retoca.", "TYPE: Ensemble, Synth, Choir or Orchestra. Loading a type brings its template (vibrato, filter, bow noise) which you can then tweak.")) {
                     aplicar_tipo(setter, p, tipos[(i + 1) % tipos.len()]);
                 }
-                g_barra(ui, setter, a, &p.st_reg16, "16'", "16': nivel de la sierra una octava abajo.");
-                g_barra(ui, setter, a, &p.st_reg8, "8'", "8': nivel de la sierra principal.");
-                g_barra(ui, setter, a, &p.st_reg4, "4'", "4': nivel de la sierra una octava arriba.");
-                g_barra(ui, setter, a, &p.st_detune, "DETUNE", "DETUNE: desafinación entre las sierras de cada registro (más = sección más ancha).");
+                g_barra(ui, setter, a, &p.st_reg16, "16'", tr!("16': nivel de la sierra una octava abajo.", "16': level of the saw one octave down."));
+                g_barra(ui, setter, a, &p.st_reg8, "8'", tr!("8': nivel de la sierra principal.", "8': level of the main saw."));
+                g_barra(ui, setter, a, &p.st_reg4, "4'", tr!("4': nivel de la sierra una octava arriba.", "4': level of the saw one octave up."));
+                g_barra(ui, setter, a, &p.st_detune, "DETUNE", tr!("DETUNE: desafinación entre las sierras de cada registro (más = sección más ancha).", "DETUNE: detuning between the saws of each register (more = wider section)."));
                 g_seccion(ui, b, "FILTER");
-                g_barra(ui, setter, b, &p.st_bright, "CUTOFF", "CUTOFF: frecuencia de corte del pasabajos.");
-                g_barra(ui, setter, b, &p.st_reso, "RESO", "RESO: resonancia, un pico en la frecuencia de corte.");
-                g_barra(ui, setter, b, &p.st_feg, "ENV AMT", "ENV AMT: cuánto se abre el filtro después del ataque (el timbre «florece»).");
-                g_barra(ui, setter, b, &p.st_vfilt, "VEL>FLT", "VEL>FLT: cuánto abre el brillo tocar más fuerte.");
+                g_barra(ui, setter, b, &p.st_bright, "CUTOFF", tr!("CUTOFF: frecuencia de corte del pasabajos.", "CUTOFF: low-pass cutoff frequency."));
+                g_barra(ui, setter, b, &p.st_reso, "RESO", tr!("RESO: resonancia, un pico en la frecuencia de corte.", "RESO: resonance, a peak at the cutoff frequency."));
+                g_barra(ui, setter, b, &p.st_feg, "ENV AMT", tr!("ENV AMT: cuánto se abre el filtro después del ataque (el timbre «florece»).", "ENV AMT: how much the filter opens after the attack (the timbre «blooms»)."));
+                g_barra(ui, setter, b, &p.st_vfilt, "VEL>FLT", tr!("VEL>FLT: cuánto abre el brillo tocar más fuerte.", "VEL>FLT: how much playing harder opens the brightness."));
             }
             (PanelUser::Sample, 1) if !lib => {
                 g_seccion(ui, a, "AMP · ENSEMBLE · EQ");
-                g_barra(ui, setter, a, &p.st_attack, "ATTACK", "ATTACK: tiempo que tarda en llegar al volumen pleno.");
-                g_barra(ui, setter, a, &p.st_release, "RELEASE", "RELEASE: cuánto tarda en apagarse al soltar la tecla.");
-                g_barra(ui, setter, a, &p.strings_level, "LEVEL", "LEVEL: volumen del Sample Synth en la mezcla.");
-                g_barra(ui, setter, a, &p.st_ensemble, "ENSEMBLE", "ENSEMBLE: coro de tres líneas de retardo que ensancha la sección.");
-                g_barra(ui, setter, a, &p.st_eqlo, "EQ LOW", "EQ LOW: graves (±9 dB).");
-                g_barra(ui, setter, a, &p.st_eqhi, "EQ HIGH", "EQ HIGH: agudos (±9 dB).");
+                g_barra(ui, setter, a, &p.st_attack, "ATTACK", tr!("ATTACK: tiempo que tarda en llegar al volumen pleno.", "ATTACK: time to reach full volume."));
+                g_barra(ui, setter, a, &p.st_release, "RELEASE", tr!("RELEASE: cuánto tarda en apagarse al soltar la tecla.", "RELEASE: how long it takes to fade after releasing the key."));
+                g_barra(ui, setter, a, &p.strings_level, "LEVEL", tr!("LEVEL: volumen del Sample Synth en la mezcla.", "LEVEL: Sample Synth volume in the mix."));
+                g_barra(ui, setter, a, &p.st_ensemble, "ENSEMBLE", tr!("ENSEMBLE: coro de tres líneas de retardo que ensancha la sección.", "ENSEMBLE: three delay-line chorus that widens the section."));
+                g_barra(ui, setter, a, &p.st_eqlo, "EQ LOW", tr!("EQ LOW: graves (±9 dB).", "EQ LOW: bass (±9 dB)."));
+                g_barra(ui, setter, a, &p.st_eqhi, "EQ HIGH", tr!("EQ HIGH: agudos (±9 dB).", "EQ HIGH: treble (±9 dB)."));
                 g_seccion(ui, b, "VIBRATO");
-                g_barra(ui, setter, b, &p.st_vibd, "VIB DEPTH", "VIB DEPTH: profundidad del vibrato de la sección.");
-                g_barra(ui, setter, b, &p.st_vibr, "VIB RATE", "VIB RATE: velocidad del vibrato.");
-                g_barra(ui, setter, b, &p.st_vibt, "VIB DELAY", "VIB DELAY: cuánto tarda en aparecer el vibrato después del ataque.");
-                g_barra(ui, setter, b, &p.st_noise, "BOW NOISE", "BOW NOISE: ruido de arco al empezar la nota.");
+                g_barra(ui, setter, b, &p.st_vibd, "VIB DEPTH", tr!("VIB DEPTH: profundidad del vibrato de la sección.", "VIB DEPTH: depth of the section vibrato."));
+                g_barra(ui, setter, b, &p.st_vibr, "VIB RATE", tr!("VIB RATE: velocidad del vibrato.", "VIB RATE: vibrato speed."));
+                g_barra(ui, setter, b, &p.st_vibt, "VIB DELAY", tr!("VIB DELAY: cuánto tarda en aparecer el vibrato después del ataque.", "VIB DELAY: how long the vibrato takes to appear after the attack."));
+                g_barra(ui, setter, b, &p.st_noise, "BOW NOISE", tr!("BOW NOISE: ruido de arco al empezar la nota.", "BOW NOISE: bow noise at the start of the note."));
             }
             (PanelUser::Sample, 0) => {
                 g_seccion(ui, a, "SOURCE");
                 g_info(ui, a, "LIBRARY", &nombre_lib);
                 let dyn_txt = if p.ss_dyn.value() == 0 { "OFF".to_string() } else { p.ss_dyn.value().to_string() };
-                if g_texto(ui, a, "DYNAMICS", &dyn_txt, "DYNAMICS: respuesta a la fuerza con que se toca (apagado y tres grados).") {
+                if g_texto(ui, a, "DYNAMICS", &dyn_txt, tr!("DYNAMICS: respuesta a la fuerza con que se toca (apagado y tres grados).", "DYNAMICS: response to playing strength (off and three grades).")) {
                     set_int(setter, &p.ss_dyn, (p.ss_dyn.value() + 1) % 4);
                 }
-                if g_texto(ui, a, "FILTER VEL", if p.ss_fvel.value() { "ON" } else { "OFF" }, "FILTER VEL: la fuerza también abre o cierra el brillo de las muestras.") {
+                if g_texto(ui, a, "FILTER VEL", if p.ss_fvel.value() { "ON" } else { "OFF" }, tr!("FILTER VEL: la fuerza también abre o cierra el brillo de las muestras.", "FILTER VEL: strength also opens or closes the brightness of the samples.")) {
                     set_bool(setter, &p.ss_fvel, !p.ss_fvel.value());
                 }
-                if g_texto(ui, a, "SIN ATAQUE", if p.ss_skip.value() { "ON" } else { "OFF" }, "SIN ATAQUE: cada nota arranca pasado el ataque, como un colchón. No disponible en esta versión.") {
+                if g_texto(ui, a, tr!("SIN ATAQUE", "NO ATTACK"), if p.ss_skip.value() { "ON" } else { "OFF" }, tr!("SIN ATAQUE: cada nota arranca pasado el ataque, como un colchón. No disponible en esta versión.", "NO ATTACK: each note starts past its attack, like a pad. Not available in this version.")) {
                     set_bool(setter, &p.ss_skip, !p.ss_skip.value());
                 }
-                g_barra(ui, setter, a, &p.strings_level, "LEVEL", "LEVEL: volumen del Sample Synth en la mezcla.");
+                g_barra(ui, setter, a, &p.strings_level, "LEVEL", tr!("LEVEL: volumen del Sample Synth en la mezcla.", "LEVEL: Sample Synth volume in the mix."));
                 g_seccion(ui, b, "FILTER");
-                g_barra(ui, setter, b, m[0], "CUTOFF", "CUTOFF: pasabajos sobre las muestras (todo a la derecha = abierto).");
-                g_barra(ui, setter, b, m[1], "RESO", "RESO: resonancia en la frecuencia de corte.");
-                g_barra(ui, setter, b, m[2], "DRIVE", "DRIVE: saturación suave, calor de válvula o cinta.");
+                g_barra(ui, setter, b, m[0], "CUTOFF", tr!("CUTOFF: pasabajos sobre las muestras (todo a la derecha = abierto).", "CUTOFF: low-pass on the samples (fully right = open)."));
+                g_barra(ui, setter, b, m[1], "RESO", tr!("RESO: resonancia en la frecuencia de corte.", "RESO: resonance at the cutoff frequency."));
+                g_barra(ui, setter, b, m[2], "DRIVE", tr!("DRIVE: saturación suave, calor de válvula o cinta.", "DRIVE: soft saturation, tube or tape warmth."));
             }
             (PanelUser::Sample, _) => {
                 g_seccion(ui, a, "AMP");
-                g_barra(ui, setter, a, &p.ss_att, "ATTACK", "ATTACK: 0 = el de la muestra; hacia la derecha se alarga el ataque.");
-                g_barra(ui, setter, a, &p.ss_dr, "DEC/REL", "DEC/REL: al medio = sostiene; a la izquierda decae aunque sigas apretando; a la derecha alarga la caída al soltar.");
+                g_barra(ui, setter, a, &p.ss_att, "ATTACK", tr!("ATTACK: 0 = el de la muestra; hacia la derecha se alarga el ataque.", "ATTACK: 0 = the sample's own; to the right the attack gets longer."));
+                g_barra(ui, setter, a, &p.ss_dr, "DEC/REL", tr!("DEC/REL: al medio = sostiene; a la izquierda decae aunque sigas apretando; a la derecha alarga la caída al soltar.", "DEC/REL: center = sustains; left, it decays even while you hold; right, longer fade on release."));
                 g_seccion(ui, a, "EQ · CHORUS");
-                g_barra(ui, setter, a, m[6], "CHORUS", "CHORUS: coro que ensancha y mueve el sonido.");
-                g_barra(ui, setter, a, m[7], "EQ LOW", "EQ LOW: graves (±9 dB).");
-                g_barra(ui, setter, a, m[8], "EQ HIGH", "EQ HIGH: agudos (±9 dB).");
+                g_barra(ui, setter, a, m[6], "CHORUS", tr!("CHORUS: coro que ensancha y mueve el sonido.", "CHORUS: chorus that widens and moves the sound."));
+                g_barra(ui, setter, a, m[7], "EQ LOW", tr!("EQ LOW: graves (±9 dB).", "EQ LOW: bass (±9 dB)."));
+                g_barra(ui, setter, a, m[8], "EQ HIGH", tr!("EQ HIGH: agudos (±9 dB).", "EQ HIGH: treble (±9 dB)."));
                 g_seccion(ui, b, "MODULATION");
-                g_barra(ui, setter, b, m[3], "TREMOLO", "TREMOLO: cuánto sube y baja el volumen.");
-                g_barra(ui, setter, b, m[4], "RATE", "RATE: velocidad del trémolo y del autopan.");
-                g_barra(ui, setter, b, m[5], "AUTOPAN", "AUTOPAN: el sonido va de un parlante al otro (el trémolo estéreo del Rhodes).");
+                g_barra(ui, setter, b, m[3], "TREMOLO", tr!("TREMOLO: cuánto sube y baja el volumen.", "TREMOLO: how much the volume goes up and down."));
+                g_barra(ui, setter, b, m[4], "RATE", tr!("RATE: velocidad del trémolo y del autopan.", "RATE: tremolo and autopan speed."));
+                g_barra(ui, setter, b, m[5], "AUTOPAN", tr!("AUTOPAN: el sonido va de un parlante al otro (el trémolo estéreo del Rhodes).", "AUTOPAN: the sound moves from one speaker to the other (the Rhodes stereo tremolo)."));
             }
             (PanelUser::Piano, 0) => {
                 g_seccion(ui, a, "SOURCE");
                 let fuente = if lib { format!("LIB  {nombre_lib}") } else { format!("SINT  {}", nombre_motor(p, engine::MotorSel::Piano)) };
                 g_info(ui, a, "SOUND", &fuente);
-                g_barra(ui, setter, a, &p.pn_touch, "TOUCH", "TOUCH: curva de velocidad del teclado (KBD TOUCH).");
+                g_barra(ui, setter, a, &p.pn_touch, "TOUCH", tr!("TOUCH: curva de velocidad del teclado (KBD TOUCH).", "TOUCH: keyboard velocity curve (KBD TOUCH)."));
                 if !lib {
-                    g_barra(ui, setter, a, &p.pn_bright, "BRIGHT", "BRIGHT: brillo del piano sintetizado.");
-                    g_barra(ui, setter, a, &p.pn_sustain, "DECAY", "DECAY: cuánto dura la nota con la tecla apretada (síntesis propia).");
-                    g_barra(ui, setter, a, &p.pn_string_res, "STR RES", "STR RES: resonancia de las cuerdas con el pedal (síntesis propia).");
+                    g_barra(ui, setter, a, &p.pn_bright, "BRIGHT", tr!("BRIGHT: brillo del piano sintetizado.", "BRIGHT: brightness of the synthesized piano."));
+                    g_barra(ui, setter, a, &p.pn_sustain, "DECAY", tr!("DECAY: cuánto dura la nota con la tecla apretada (síntesis propia).", "DECAY: how long the note lasts with the key held (own synthesis)."));
+                    g_barra(ui, setter, a, &p.pn_string_res, "STR RES", tr!("STR RES: resonancia de las cuerdas con el pedal (síntesis propia).", "STR RES: string resonance with the pedal (own synthesis)."));
                 }
-                if g_texto(ui, a, "LONG REL", if p.pn_long_release.value() { "ON" } else { "OFF" }, "LONG REL: el sonido sigue un rato al soltar la tecla.") {
+                if g_texto(ui, a, "LONG REL", if p.pn_long_release.value() { "ON" } else { "OFF" }, tr!("LONG REL: el sonido sigue un rato al soltar la tecla.", "LONG REL: the sound carries on a while after release.")) {
                     set_bool(setter, &p.pn_long_release, !p.pn_long_release.value());
                 }
                 g_seccion(ui, b, "FILTER");
-                g_barra(ui, setter, b, m[0], "CUTOFF", "CUTOFF: pasabajos sobre el piano (todo a la derecha = abierto).");
-                g_barra(ui, setter, b, m[1], "RESO", "RESO: resonancia en la frecuencia de corte.");
-                g_barra(ui, setter, b, m[2], "DRIVE", "DRIVE: saturación suave, calor de válvula o cinta.");
+                g_barra(ui, setter, b, m[0], "CUTOFF", tr!("CUTOFF: pasabajos sobre el piano (todo a la derecha = abierto).", "CUTOFF: low-pass on the piano (fully right = open)."));
+                g_barra(ui, setter, b, m[1], "RESO", tr!("RESO: resonancia en la frecuencia de corte.", "RESO: resonance at the cutoff frequency."));
+                g_barra(ui, setter, b, m[2], "DRIVE", tr!("DRIVE: saturación suave, calor de válvula o cinta.", "DRIVE: soft saturation, tube or tape warmth."));
             }
             (PanelUser::Piano, _) => {
                 g_seccion(ui, a, "MODULATION");
-                g_barra(ui, setter, a, m[3], "TREMOLO", "TREMOLO: cuánto sube y baja el volumen.");
-                g_barra(ui, setter, a, m[4], "RATE", "RATE: velocidad del trémolo y del autopan.");
-                g_barra(ui, setter, a, m[5], "AUTOPAN", "AUTOPAN: el sonido va de un parlante al otro (el trémolo estéreo del Rhodes).");
+                g_barra(ui, setter, a, m[3], "TREMOLO", tr!("TREMOLO: cuánto sube y baja el volumen.", "TREMOLO: how much the volume goes up and down."));
+                g_barra(ui, setter, a, m[4], "RATE", tr!("RATE: velocidad del trémolo y del autopan.", "RATE: tremolo and autopan speed."));
+                g_barra(ui, setter, a, m[5], "AUTOPAN", tr!("AUTOPAN: el sonido va de un parlante al otro (el trémolo estéreo del Rhodes).", "AUTOPAN: the sound moves from one speaker to the other (the Rhodes stereo tremolo)."));
                 g_seccion(ui, b, "EFFECTS");
-                g_barra(ui, setter, b, m[6], "CHORUS", "CHORUS: coro que ensancha y mueve el sonido.");
-                g_barra(ui, setter, b, m[7], "EQ LOW", "EQ LOW: graves (±9 dB).");
-                g_barra(ui, setter, b, m[8], "EQ HIGH", "EQ HIGH: agudos (±9 dB).");
+                g_barra(ui, setter, b, m[6], "CHORUS", tr!("CHORUS: coro que ensancha y mueve el sonido.", "CHORUS: chorus that widens and moves the sound."));
+                g_barra(ui, setter, b, m[7], "EQ LOW", tr!("EQ LOW: graves (±9 dB).", "EQ LOW: bass (±9 dB)."));
+                g_barra(ui, setter, b, m[8], "EQ HIGH", tr!("EQ HIGH: agudos (±9 dB).", "EQ HIGH: treble (±9 dB)."));
             }
         }
     }
@@ -4279,13 +4500,13 @@ mod ui {
         let campo = Rect::from_min_size(area.left_top(), vec2(area.width() - 420.0, 42.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(campo), |ui| {
             estilo_lcd(ui);
-            ui.add_sized(campo.size(), egui::TextEdit::singleline(&mut nombre).hint_text("nombre del sonido…").font(skin::f_lcd(24.0)).margin(egui::Margin::symmetric(8, 6)));
+            ui.add_sized(campo.size(), egui::TextEdit::singleline(&mut nombre).hint_text(tr!("nombre del sonido…", "sound name…")).font(skin::f_lcd(24.0)).margin(egui::Margin::symmetric(8, 6)));
         });
-        if g_boton(ui, Rect::from_min_size(pos2(campo.right() + 14.0, area.top()), vec2(250.0, 42.0)), "cat", &format!("CAT: {}", cats[cat]), false) {
+        if g_boton(ui, Rect::from_min_size(pos2(campo.right() + 14.0, area.top()), vec2(250.0, 42.0)), "cat", &format!("CAT: {}", crate::idioma::categoria(cats[cat])), false) {
             cat = (cat + 1) % cats.len();
         }
         if g_boton(ui, Rect::from_min_size(pos2(campo.right() + 276.0, area.top()), vec2(130.0, 42.0)), "save", "SAVE", false) {
-            let n = if nombre.trim().is_empty() { format!("Sonido {}", lista.len() + 1) } else { nombre.clone() };
+            let n = if nombre.trim().is_empty() { trf!("Sonido {}", "Sound {}", lista.len() + 1) } else { nombre.clone() };
             if let Ok(limpio) = guardar_sonido(p, &dir, &n, cats[cat], k) {
                 nombre = limpio;
                 lista = listar_sonidos(&dir, cats);
@@ -4296,7 +4517,7 @@ mod ui {
             d.insert_temp(id_nom, nombre.clone());
             d.insert_temp(id_cat, cat);
         });
-        g_ayuda(ui, "Poné un nombre, elegí la categoría con CAT y tocá SAVE. Tocá un sonido de la lista para cargarlo.");
+        g_ayuda(ui, tr!("Poné un nombre, elegí la categoría con CAT y tocá SAVE. Tocá un sonido de la lista para cargarlo.", "Type a name, pick the category with CAT and press SAVE. Click a sound in the list to load it."));
         let filtro = nombre.trim().to_lowercase();
         let visibles: Vec<&(String, String, std::path::PathBuf)> = lista.iter().filter(|(n, _, _)| filtro.is_empty() || n.to_lowercase().contains(&filtro)).collect();
         let lista_r = Rect::from_min_max(pos2(area.left(), area.top() + 56.0), area.right_bottom());
@@ -4306,14 +4527,14 @@ mod ui {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.spacing_mut().interact_size.y = 34.0;
             if lista.is_empty() {
-                ui.label(egui::RichText::new("Todavía no hay sonidos guardados de este panel.").font(skin::f_lcd(22.0)));
+                ui.label(egui::RichText::new(tr!("Todavía no hay sonidos guardados de este panel.", "No saved sounds for this panel yet.")).font(skin::f_lcd(22.0)));
             } else if visibles.is_empty() {
-                ui.label(egui::RichText::new("sin resultados").font(skin::f_lcd(22.0)));
+                ui.label(egui::RichText::new(tr!("sin resultados", "no results")).font(skin::f_lcd(22.0)));
             } else {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(lista_r.height()).show_rows(ui, 34.0, visibles.len(), |ui, rango| {
                     for i in rango {
                         let (n, c, ruta) = visibles[i];
-                        if ui.selectable_label(false, egui::RichText::new(format!("{n}    [{c}]")).font(skin::f_lcd(23.0))).clicked() {
+                        if ui.selectable_label(false, egui::RichText::new(format!("{n}    [{}]", crate::idioma::categoria(c))).font(skin::f_lcd(23.0))).clicked() {
                             if let Some((_, _, slot)) = leer_sonido(ruta) {
                                 aplicar_panel(setter, p, hub, k, &slot);
                                 ctx.data_mut(|d| d.insert_temp(id_nom, n.clone()));
@@ -4353,15 +4574,38 @@ mod ui {
         let por_fila = 5;
         let ancho = (area.width() - 8.0 * (por_fila - 1) as f32) / por_fila as f32;
         for i in 0..=clases.len() {
-            let (nombre, clase) = if i == 0 { ("TODOS", None) } else { (clases[i - 1], Some(clases[i - 1])) };
+            let (nombre, clase) = if i == 0 { (tr!("TODOS", "ALL"), None) } else { (crate::idioma::categoria(clases[i - 1]), Some(clases[i - 1])) };
             let r = Rect::from_min_size(pos2(area.left() + (i % por_fila) as f32 * (ancho + 8.0), area.top() + 46.0 + (i / por_fila) as f32 * 38.0), vec2(ancho, 32.0));
-            if g_boton(ui, r, &format!("cat-c{i}"), &format!("{nombre}  ({})", hub.opciones_clase(motor, clase).len()), i == sel) {
+            if g_boton(ui, r, &format!("cat-c{i}"), &format!("{nombre}  ({})", hub.opciones_clase(motor, clase).iter().filter(|(f, _, _)| pasa_filtro_nord(ui.ctx(), f)).count()), i == sel) {
                 ctx.data_mut(|d| d.insert_temp(id_c, i));
             }
         }
         let filas = (clases.len() + 1).div_ceil(por_fila);
         let resto = Rect::from_min_max(pos2(area.left(), area.top() + 52.0 + filas as f32 * 38.0), area.max);
         g_lista(ui, p, hub, motor, resto, sel);
+    }
+
+    const ID_SOLO_NORD: &str = "galeria-solo-nord";
+
+    fn solo_nord(ctx: &egui::Context) -> bool {
+        cfg!(feature = "colabora") && ctx.data(|d| d.get_temp(egui::Id::new(ID_SOLO_NORD))).unwrap_or(false)
+    }
+
+    fn pasa_filtro_nord(ctx: &egui::Context, _f: &engine::biblioteca::Ficha) -> bool {
+        #[cfg(feature = "colabora")]
+        if solo_nord(ctx) {
+            return es_nord(_f);
+        }
+        let _ = ctx;
+        true
+    }
+
+    const ID_VOLVER_B3: &str = "organo-volver-b3";
+    const ID_USAR_LIBRERIA: &str = "organo-usar-libreria";
+
+    /// Las muestras tipo Hammond avisan que el motor propio las hace mejor.
+    fn rotulo_clase(motor: engine::MotorSel, clase: String) -> String {
+        if motor == engine::MotorSel::Organ && clase == "B3" { tr!("B3 · mejor el motor propio", "B3 · the built-in engine is better").to_string() } else { crate::idioma::categoria(&clase).to_string() }
     }
 
     fn g_lista(ui: &mut egui::Ui, p: &NordicoeParams, hub: &Arc<hub::Hub>, motor: engine::MotorSel, area: Rect, sel_clase: usize) {
@@ -4371,12 +4615,24 @@ mod ui {
         let est = hub.estado(motor);
         let id_busca = egui::Id::new(("nordicoe-busca", motor as u8));
         let mut busca: String = ctx.data(|d| d.get_temp::<String>(id_busca)).unwrap_or_default();
-        let campo = Rect::from_min_size(area.left_top(), vec2(area.width() - 330.0, 42.0));
+        let campo = Rect::from_min_size(area.left_top(), vec2(area.width() - if cfg!(feature = "colabora") { 510.0 } else { 330.0 }, 42.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(campo), |ui| {
             estilo_lcd(ui);
-            ui.add_sized(campo.size(), egui::TextEdit::singleline(&mut busca).hint_text("buscar…").font(skin::f_lcd(24.0)).margin(egui::Margin::symmetric(8, 6)));
+            ui.add_sized(campo.size(), egui::TextEdit::singleline(&mut busca).hint_text(tr!("buscar…", "search…")).font(skin::f_lcd(24.0)).margin(egui::Margin::symmetric(8, 6)));
         });
         ctx.data_mut(|d| d.insert_temp(id_busca, busca.clone()));
+        #[cfg(feature = "colabora")]
+        {
+            let activo = solo_nord(&ctx);
+            let r = Rect::from_min_size(pos2(campo.right() + 10.0, area.top()), vec2(170.0, 42.0));
+            if g_boton(ui, r, "solo-nord", if activo { tr!("SOLO NORD: SI", "NORD ONLY: YES") } else { tr!("SOLO NORD: NO", "NORD ONLY: NO") }, activo) {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_SOLO_NORD), !activo));
+            }
+            if ui.rect_contains_pointer(r) {
+                g_ayuda(ui, tr!("SOLO NORD: deja a la vista los bancos de Nord Electro y Stage 4. La gran mayoría de los sonidos del Electro ya vienen en los del Stage 4, por eso no se repiten.", "NORD ONLY: shows only the Nord Electro and Stage 4 banks. Most Electro sounds already come with the Stage 4 ones, so they are not repeated."));
+            }
+        }
+        let opciones: Vec<_> = opciones.iter().filter(|(f, _, _)| pasa_filtro_nord(&ctx, f)).cloned().collect();
         let filtro = busca.trim().to_lowercase();
         // Agrupar por banco (opciones ya viene ordenada por biblioteca).
         struct Fila<'a> {
@@ -4396,7 +4652,7 @@ mod ui {
             let ficha = &opciones[k].0;
             let banco = ficha.archivo.trim_end_matches(".sf2").trim_end_matches(".SF2").to_string();
             let coincide = |t: &str| filtro.is_empty() || t.to_lowercase().contains(&filtro);
-            let sonidos: Vec<&(engine::biblioteca::Ficha, usize, String)> = opciones[k..fin].iter().filter(|(_, pr, _)| {
+            let sonidos: Vec<&(Arc<engine::biblioteca::Ficha>, usize, String)> = opciones[k..fin].iter().filter(|(_, pr, _)| {
                 let nom = ficha.sonidos.iter().find(|s| s.preset == *pr).map_or("", |s| s.nombre.as_str());
                 coincide(&banco) || coincide(nom)
             }).collect();
@@ -4415,9 +4671,27 @@ mod ui {
             k = fin;
         }
         let n_bancos = filas.iter().map(|f| f.ficha.ruta.clone()).collect::<std::collections::BTreeSet<_>>().len();
-        ui.painter().text(pos2(area.right() - 4.0, area.top() + 21.0), Align2::RIGHT_CENTER, format!("{n_bancos} bancos · {n_sonidos} sonidos"), skin::f_lcd(21.0), DISPLAY_INK.linear_multiply(0.7));
-        g_ayuda(ui, "Flechas ARRIBA y ABAJO del teclado: pasan de BANCO. IZQUIERDA y DERECHA: pasan de sonido. Clic en un sonido o banco para cargarlo. Las pestañas filtran por clase; si está mal clasificada, corregila en MENU > SORT.");
-        let lista_r = Rect::from_min_max(pos2(area.left(), area.top() + 54.0), area.right_bottom());
+        ui.painter().text(pos2(area.right() - 4.0, area.top() + 21.0), Align2::RIGHT_CENTER, trf!("{n_bancos} bancos · {n_sonidos} sonidos", "{n_bancos} banks · {n_sonidos} sounds"), skin::f_lcd(21.0), DISPLAY_INK.linear_multiply(0.7));
+        g_ayuda(ui, tr!("Flechas ARRIBA y ABAJO del teclado: pasan de BANCO. IZQUIERDA y DERECHA: pasan de sonido. Clic en un sonido o banco para cargarlo. Las pestañas filtran por clase; si está mal clasificada, corregila en MENU > SORT.", "Keyboard UP and DOWN arrows: change BANK. LEFT and RIGHT: change sound. Click a sound or bank to load it. Tabs filter by class; if something is misclassified, fix it in MENU > SORT."));
+        let mut lista_r = Rect::from_min_max(pos2(area.left(), area.top() + 54.0), area.right_bottom());
+        if solo_nord(&ctx) {
+            ui.painter().text(pos2(area.left() + 2.0, lista_r.top() + 9.0), Align2::LEFT_CENTER, tr!("Solo Nord (Electro y Stage 4). La gran mayoría de los del Electro ya vienen en el Stage 4: no se repiten.", "Nord only (Electro and Stage 4). Most Electro sounds already come with the Stage 4: not repeated."), skin::f_lcd(18.0), DISPLAY_INK.linear_multiply(0.8));
+            lista_r.min.y += 26.0;
+        }
+        // Órgano: el mismo interruptor del panel, arriba de la lista.
+        if motor == engine::MotorSel::Organ {
+            let en_libreria = usa_biblioteca(p, motor);
+            let ancho = (lista_r.width() - 38.0 - 10.0) / 2.0;
+            for (libreria, texto) in [(false, tr!("MOTOR B3 propio (Hammond) · recomendado", "Built-in B3 ENGINE (Hammond) · recommended")), (true, tr!("LIBRERÍA (la lista de abajo)", "LIBRARY (the list below)"))] {
+                let r = Rect::from_min_size(lista_r.left_top() + vec2(if libreria { ancho + 10.0 } else { 0.0 }, 0.0), vec2(ancho, 40.0));
+                let marca = if en_libreria == libreria { "● " } else { "○ " };
+                if g_boton(ui, r, if libreria { "org-lib" } else { "org-b3" }, &format!("{marca}{texto}"), en_libreria == libreria) {
+                    let id = egui::Id::new(if libreria { ID_USAR_LIBRERIA } else { ID_VOLVER_B3 });
+                    ui.ctx().data_mut(|d| d.insert_temp(id, true));
+                }
+            }
+            lista_r.min.y += 46.0;
+        }
         // Cuando cambia el sonido elegido (flechas, clic), la lista se acomoda para que se vea.
         let actual_idx = filas.iter().position(|f| est.ficha.as_ref().is_some_and(|e| e.ruta == f.ficha.ruta) && f.preset == Some(est.preset));
         let id_visto = egui::Id::new(("nordicoe-lista-vista", motor as u8));
@@ -4435,10 +4709,13 @@ mod ui {
             estilo_lcd(ui);
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.spacing_mut().interact_size.y = 38.0;
+            // Barra siempre a la vista y ancha, para ir de punta a punta; la rueda, cuatro renglones por muesca.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 26.0, handle_min_length: 60.0, ..egui::style::ScrollStyle::solid() };
+            ui.ctx().options_mut(|o| o.line_scroll_speed = 160.0);
             if opciones.is_empty() {
-                ui.label(egui::RichText::new("No hay bibliotecas de esta clase.\nCopiá SF2 a la carpeta Bibliotecas o cambiá el filtro.").font(skin::f_lcd(22.0)));
+                ui.label(egui::RichText::new(tr!("No hay bibliotecas de esta clase.\nCopiá SF2 a la carpeta Bibliotecas o cambiá el filtro.", "No libraries of this class.\nCopy SF2 files to the Bibliotecas folder or change the filter.")).font(skin::f_lcd(22.0)));
             } else if filas.is_empty() {
-                ui.label(egui::RichText::new("sin resultados").font(skin::f_lcd(22.0)));
+                ui.label(egui::RichText::new(tr!("sin resultados", "no results")).font(skin::f_lcd(22.0)));
             } else {
                 area_scroll.show_rows(ui, 38.0, filas.len(), |ui, rango| {
                     for i in rango {
@@ -4447,14 +4724,16 @@ mod ui {
                         match f.preset {
                             None => {
                                 // Encabezado del banco: franja con el nombre, la clase y el peso; clic = primer sonido del banco.
-                                let (r, resp) = ui.allocate_exact_size(vec2(lista_r.width() - 14.0, 38.0), Sense::click());
+                                let (r, resp) = ui.allocate_exact_size(vec2(lista_r.width() - 38.0, 38.0), Sense::click());
                                 let pn = ui.painter();
                                 pn.rect_filled(r, 3.0, DISPLAY_INK.linear_multiply(if banco_actual { 0.28 } else { 0.10 }));
                                 pn.text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, f.texto.clone(), skin::f_lcd(23.0), if banco_actual { Color32::WHITE } else { DISPLAY_INK });
                                 let clase = f.ficha.sonidos.first().map_or(String::new(), |sn| f.ficha.clase_de(sn));
-                                pn.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, format!("{clase} · {:.0} MB", f.ficha.tam_mb), skin::f_lcd(18.0), DISPLAY_INK.linear_multiply(0.6));
+                                let _al_lado = pn.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, format!("{} · {:.0} MB", rotulo_clase(motor, clase), f.ficha.tam_mb), skin::f_lcd(18.0), DISPLAY_INK.linear_multiply(0.6));
+                                #[cfg(feature = "colabora")]
+                                marcador_origen(pn, pos2(_al_lado.left() - 10.0, r.center().y), f.ficha);
                                 if resp.hovered() {
-                                    g_ayuda(ui, &format!("Banco «{}»: {} sonidos. Clic carga el primero.", f.texto, f.ficha.sonidos.len()));
+                                    g_ayuda(ui, &trf!("Banco «{}»: {} sonidos. Clic carga el primero.", "Bank «{}»: {} sounds. Click loads the first one.", f.texto, f.ficha.sonidos.len()));
                                 }
                                 if resp.clicked() {
                                     if let Some(s0) = f.ficha.sonidos_de(match motor { engine::MotorSel::Organ => engine::biblioteca::Motor::Organ, engine::MotorSel::Piano => engine::biblioteca::Motor::Piano, engine::MotorSel::Sample => engine::biblioteca::Motor::SampleSynth }).next() {
@@ -4469,7 +4748,9 @@ mod ui {
                                 let r = ui.selectable_label(es_actual, egui::RichText::new(format!("{sangria}{}", f.texto)).font(skin::f_lcd(23.0)));
                                 if let Some(sn) = f.ficha.sonidos.iter().find(|s| s.preset == preset) {
                                     if !hijo {
-                                        ui.painter().text(pos2(lista_r.right() - 24.0, r.rect.center().y), Align2::RIGHT_CENTER, f.ficha.clase_de(sn), skin::f_lcd(18.0), DISPLAY_INK.linear_multiply(0.55));
+                                        let _al_lado = ui.painter().text(pos2(lista_r.right() - 48.0, r.rect.center().y), Align2::RIGHT_CENTER, rotulo_clase(motor, f.ficha.clase_de(sn)), skin::f_lcd(18.0), DISPLAY_INK.linear_multiply(0.55));
+                                        #[cfg(feature = "colabora")]
+                                        marcador_origen(ui.painter(), pos2(_al_lado.left() - 10.0, r.rect.center().y), f.ficha);
                                     }
                                     if r.hovered() {
                                         g_ayuda(ui, &f.ficha.credito(&sn.nombre));
@@ -4496,58 +4777,58 @@ mod ui {
     fn g_organ_fx(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>, pag: usize, a: &mut Cur, b: &mut Cur) {
         let est = hub.estado(engine::MotorSel::Organ);
         let activa = usa_biblioteca(p, engine::MotorSel::Organ) && est.ficha.is_some();
-        let nombre = if activa { est.nombre.clone() } else { "sin biblioteca: apretá LIBRARY y elegí una".to_string() };
+        let nombre = if activa { est.nombre.clone() } else { tr!("sin biblioteca: apretá LIBRARY y elegí una", "no library: press LIBRARY and choose one").to_string() };
         match pag {
             0 => {
-                g_seccion(ui, a, "AGING · VIDA MECÁNICA");
-                g_barra(ui, setter, a, &p.rk_age, "AGE / WEAR", "AGE / WEAR: perilla maestra. Sube juntas la deriva de afinación, el zumbido de fondo y un poco de saturación.");
-                g_barra(ui, setter, a, &p.rk_wow, "WOW / DRIFT", "WOW / DRIFT: el motor síncrono no es perfecto: la afinación de todo el órgano flota muy despacio (hasta unos 9 cents).");
-                g_barra(ui, setter, a, &p.rk_hum, "HUM / LEAKAGE", "HUM / LEAKAGE: zumbido de fondo a 60 Hz y armónicos más un soplido, de −58 a −46 dB. Es sintético: una muestra no trae la fuga entre ruedas.");
-                g_seccion(ui, b, "BIBLIOTECA");
-                g_info(ui, b, "SONANDO", &nombre);
-                g_info(ui, b, "ALCANCE", "solo LIBRARY");
-                g_info(ui, b, "GUARDADO", "por biblioteca");
+                g_seccion(ui, a, tr!("AGING · VIDA MECÁNICA", "AGING · MECHANICAL LIFE"));
+                g_barra(ui, setter, a, &p.rk_age, "AGE / WEAR", tr!("AGE / WEAR: perilla maestra. Sube juntas la deriva de afinación, el zumbido de fondo y un poco de saturación.", "AGE / WEAR: master knob. Raises together tuning drift, background hum and a bit of saturation."));
+                g_barra(ui, setter, a, &p.rk_wow, "WOW / DRIFT", tr!("WOW / DRIFT: el motor síncrono no es perfecto: la afinación de todo el órgano flota muy despacio (hasta unos 9 cents).", "WOW / DRIFT: the synchronous motor is not perfect: the tuning of the whole organ drifts very slowly (up to about 9 cents)."));
+                g_barra(ui, setter, a, &p.rk_hum, "HUM / LEAKAGE", tr!("HUM / LEAKAGE: zumbido de fondo a 60 Hz y armónicos más un soplido, de −58 a −46 dB. Es sintético: una muestra no trae la fuga entre ruedas.", "HUM / LEAKAGE: 60 Hz background hum and harmonics plus hiss, from −58 to −46 dB. It is synthetic: a sample does not carry the leakage between wheels."));
+                g_seccion(ui, b, tr!("BIBLIOTECA", "LIBRARY"));
+                g_info(ui, b, tr!("SONANDO", "PLAYING"), &nombre);
+                g_info(ui, b, tr!("ALCANCE", "SCOPE"), tr!("solo LIBRARY", "LIBRARY only"));
+                g_info(ui, b, tr!("GUARDADO", "SAVED"), tr!("por biblioteca", "per library"));
             }
             1 => {
                 g_seccion(ui, a, "PREAMP · AO-28");
                 let t = p.rk_pre.value().clamp(0, 2) as usize;
-                let tipos = ["AMP (el de siempre)", "TUBE / CREAM", "MOSFET / EDGE"];
-                if g_texto(ui, a, "TYPE", tipos[t], "TYPE: AMP = el ampli del órgano. TUBE / CREAM = doble triodo asimétrico (2.º armónico, cálido). MOSFET / EDGE = recorte duro tipo pedal boutique (impares, medios punzantes). Los dos usan ADAA, sin sobremuestreo.") {
+                let tipos = [tr!("AMP (el de siempre)", "AMP (the usual one)"), "TUBE / CREAM", "MOSFET / EDGE"];
+                if g_texto(ui, a, "TYPE", tipos[t], tr!("TYPE: AMP = el ampli del órgano. TUBE / CREAM = doble triodo asimétrico (2.º armónico, cálido). MOSFET / EDGE = recorte duro tipo pedal boutique (impares, medios punzantes). Los dos usan ADAA, sin sobremuestreo.", "TYPE: AMP = the organ amp. TUBE / CREAM = asymmetric double triode (2nd harmonic, warm). MOSFET / EDGE = hard clipping like a boutique pedal (odd harmonics, biting mids). Both use ADAA, no oversampling.")) {
                     set_int(setter, &p.rk_pre, ((t + 1) % 3) as i32);
                 }
-                g_barra(ui, setter, a, &p.fx_drive, "DRIVE", "DRIVE: cuánto se calienta el preamp (el mismo del órgano).");
-                g_barra(ui, setter, a, &p.fx_tone, "TONE", "TONE: brillo del preamp (el mismo del órgano).");
-                g_seccion(ui, b, "EXPRESIÓN · SWELL");
-                g_barra(ui, setter, b, &p.rk_expr, "PEDAL", "PEDAL: el volumen del Hammond. Al bajarlo cae la señal y se oscurece, pero los graves se conservan más que los agudos, así no queda delgado. Se puede aprender con MIDI learn (pedal de expresión).");
+                g_barra(ui, setter, a, &p.fx_drive, "DRIVE", tr!("DRIVE: cuánto se calienta el preamp (el mismo del órgano).", "DRIVE: how hot the preamp runs (same as the organ's)."));
+                g_barra(ui, setter, a, &p.fx_tone, "TONE", tr!("TONE: brillo del preamp (el mismo del órgano).", "TONE: preamp brightness (same as the organ's)."));
+                g_seccion(ui, b, tr!("EXPRESIÓN · SWELL", "EXPRESSION · SWELL"));
+                g_barra(ui, setter, b, &p.rk_expr, "PEDAL", tr!("PEDAL: el volumen del Hammond. Al bajarlo cae la señal y se oscurece, pero los graves se conservan más que los agudos, así no queda delgado. Se puede aprender con MIDI learn (pedal de expresión).", "PEDAL: the Hammond volume. Lowering it, the signal drops and gets darker, but bass is kept more than treble so it does not get thin. It can be learned with MIDI learn (expression pedal)."));
             }
             2 => {
                 g_seccion(ui, a, "LESLIE");
-                let tipos = [(RotaryChoice::Off, "OFF"), (RotaryChoice::Stop, "STOP"), (RotaryChoice::Slow, "CHORALE (lento)"), (RotaryChoice::Fast, "TREMOLO (rápido)")];
+                let tipos = [(RotaryChoice::Off, "OFF"), (RotaryChoice::Stop, "STOP"), (RotaryChoice::Slow, tr!("CHORALE (lento)", "CHORALE (slow)")), (RotaryChoice::Fast, tr!("TREMOLO (rápido)", "TREMOLO (fast)"))];
                 let i = tipos.iter().position(|(v, _)| *v == p.rotary.value()).unwrap_or(0);
-                if g_texto(ui, a, "SPEED", tipos[i].1, "SPEED: OFF / STOP / CHORALE / TREMOLO. Cambia con la inercia mecánica real de la bocina y el tambor. También con la rueda de modulación.") {
+                if g_texto(ui, a, "SPEED", tipos[i].1, tr!("SPEED: OFF / STOP / CHORALE / TREMOLO. Cambia con la inercia mecánica real de la bocina y el tambor. También con la rueda de modulación.", "SPEED: OFF / STOP / CHORALE / TREMOLO. Changes with the real mechanical inertia of horn and drum. Also with the mod wheel.")) {
                     set_enum(setter, &p.rotary, tipos[(i + 1) % tipos.len()].0);
                 }
-                g_barra(ui, setter, a, &p.leslie_spread, "MIC SPREAD", "MIC SPREAD: ángulo entre los micrófonos de la bocina (más abierto = más estéreo).");
-                g_barra(ui, setter, a, &p.leslie_doppler, "DOPPLER", "DOPPLER: cuánto cambia la afinación al girar la bocina.");
-                g_seccion(ui, b, "GABINETE");
-                g_barra(ui, setter, b, &p.og_cab, "CAB IR", "CAB IR: coloración del gabinete de madera según el ángulo de la bocina (8 respuestas medidas).");
-                g_barra(ui, setter, b, &p.leslie_dry, "DRY LEAK", "DRY LEAK: sonido directo que se cuela sin pasar por los rotores.");
-                g_barra(ui, setter, b, &p.leslie_horn_eq, "HORN EQ", "HORN EQ: brillo de la bocina.");
+                g_barra(ui, setter, a, &p.leslie_spread, "MIC SPREAD", tr!("MIC SPREAD: ángulo entre los micrófonos de la bocina (más abierto = más estéreo).", "MIC SPREAD: angle between the horn microphones (wider = more stereo)."));
+                g_barra(ui, setter, a, &p.leslie_doppler, "DOPPLER", tr!("DOPPLER: cuánto cambia la afinación al girar la bocina.", "DOPPLER: how much the pitch changes as the horn spins."));
+                g_seccion(ui, b, tr!("GABINETE", "CABINET"));
+                g_barra(ui, setter, b, &p.og_cab, "CAB IR", tr!("CAB IR: coloración del gabinete de madera según el ángulo de la bocina (8 respuestas medidas).", "CAB IR: coloration of the wooden cabinet according to the horn angle (8 measured responses)."));
+                g_barra(ui, setter, b, &p.leslie_dry, "DRY LEAK", tr!("DRY LEAK: sonido directo que se cuela sin pasar por los rotores.", "DRY LEAK: direct sound that slips through without passing the rotors."));
+                g_barra(ui, setter, b, &p.leslie_horn_eq, "HORN EQ", tr!("HORN EQ: brillo de la bocina.", "HORN EQ: horn brightness."));
             }
             _ => {
                 g_seccion(ui, a, "SPRING REVERB");
-                let tipos = ["MODEL", "TANQUE 1", "TANQUE 2"];
+                let tipos = ["MODEL", tr!("TANQUE 1", "TANK 1"), tr!("TANQUE 2", "TANK 2")];
                 let t = (p.og_sptype.value().max(0) as usize).min(2);
-                if g_texto(ui, a, "TYPE", tipos[t], "TYPE: MODEL = resorte por modelo; TANQUE 1 / TANQUE 2 = convolución con un tanque real (carpeta Resortes).") {
+                if g_texto(ui, a, "TYPE", tipos[t], tr!("TYPE: MODEL = resorte por modelo; TANQUE 1 / TANQUE 2 = convolución con un tanque real (carpeta Resortes).", "TYPE: MODEL = modelled spring; TANK 1 / TANK 2 = convolution with a real tank (Resortes folder).")) {
                     set_int(setter, &p.og_sptype, ((t + 1) % 3) as i32);
                 }
-                g_barra(ui, setter, a, &p.og_spring, "MIX", "MIX: cantidad de resorte (va entre el preamp y el Leslie, como en el B3).");
-                g_barra(ui, setter, a, &p.og_spdec, "DECAY", "DECAY: duración y color del resorte (más largo y más oscuro).");
-                g_seccion(ui, b, "RECORRIDO");
-                g_info(ui, b, "1", "AGING (deriva + zumbido)");
-                g_info(ui, b, "2", "PREAMP + pedal de expresión");
+                g_barra(ui, setter, a, &p.og_spring, "MIX", tr!("MIX: cantidad de resorte (va entre el preamp y el Leslie, como en el B3).", "MIX: amount of spring (sits between preamp and Leslie, as on the B3)."));
+                g_barra(ui, setter, a, &p.og_spdec, "DECAY", tr!("DECAY: duración y color del resorte (más largo y más oscuro).", "DECAY: spring length and color (longer and darker)."));
+                g_seccion(ui, b, tr!("RECORRIDO", "SIGNAL PATH"));
+                g_info(ui, b, "1", tr!("AGING (deriva + zumbido)", "AGING (drift + hum)"));
+                g_info(ui, b, "2", tr!("PREAMP + pedal de expresión", "PREAMP + expression pedal"));
                 g_info(ui, b, "3", "SPRING");
-                g_info(ui, b, "4", "LESLIE + gabinete");
+                g_info(ui, b, "4", tr!("LESLIE + gabinete", "LESLIE + cabinet"));
             }
         }
     }
@@ -4622,7 +4903,7 @@ mod ui {
         let campo = Rect::from_min_size(area.left_top(), vec2(area.width() - 170.0, 42.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(campo), |ui| {
             estilo_lcd(ui);
-            ui.add_sized(campo.size(), egui::TextEdit::singleline(&mut nombre).hint_text("nombre del preset…").font(skin::f_lcd(24.0)).margin(egui::Margin::symmetric(8, 6)));
+            ui.add_sized(campo.size(), egui::TextEdit::singleline(&mut nombre).hint_text(tr!("nombre del preset…", "preset name…")).font(skin::f_lcd(24.0)).margin(egui::Margin::symmetric(8, 6)));
         });
         if g_boton(ui, Rect::from_min_size(pos2(campo.right() + 14.0, area.top()), vec2(150.0, 42.0)), "preset-save", "SAVE", false) {
             let n = if nombre.trim().is_empty() { format!("Preset {}", lista.len() + 1) } else { nombre.clone() };
@@ -4631,7 +4912,7 @@ mod ui {
             }
         }
         ctx.data_mut(|d| d.insert_temp(id, nombre.clone()));
-        g_ayuda(ui, "SAVE guarda todo el estado del instrumento con ese nombre. Clic en un preset de la lista para cargarlo.");
+        g_ayuda(ui, tr!("SAVE guarda todo el estado del instrumento con ese nombre. Clic en un preset de la lista para cargarlo.", "SAVE stores the whole instrument state with that name. Click a preset in the list to load it."));
         let filtro = nombre.trim().to_lowercase();
         let visibles: Vec<&String> = lista.iter().filter(|n| filtro.is_empty() || n.to_lowercase().contains(&filtro)).collect();
         let lista_r = Rect::from_min_max(pos2(area.left(), area.top() + 54.0), area.right_bottom());
@@ -4641,9 +4922,9 @@ mod ui {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.spacing_mut().interact_size.y = 38.0;
             if lista.is_empty() {
-                ui.label(egui::RichText::new("Todavía no hay presets guardados.").font(skin::f_lcd(22.0)));
+                ui.label(egui::RichText::new(tr!("Todavía no hay presets guardados.", "No saved presets yet.")).font(skin::f_lcd(22.0)));
             } else if visibles.is_empty() {
-                ui.label(egui::RichText::new("sin resultados").font(skin::f_lcd(22.0)));
+                ui.label(egui::RichText::new(tr!("sin resultados", "no results")).font(skin::f_lcd(22.0)));
             } else {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(lista_r.height()).show_rows(ui, 38.0, visibles.len(), |ui, rango| {
                     for k in rango {
@@ -4678,11 +4959,11 @@ mod ui {
         let cab = |ui: &mut egui::Ui, x: f32, t: &str| {
             ui.painter().text(pos2(x, area.top() + 4.0), Align2::LEFT_TOP, t, skin::f_lcd(17.0), DISPLAY_INK.linear_multiply(0.55));
         };
-        cab(ui, area.left() + 6.0, "BIBLIOTECA");
-        cab(ui, area.right() - 396.0, "CATEGORÍA");
-        cab(ui, area.right() - 196.0, "CLASE");
+        cab(ui, area.left() + 6.0, tr!("BIBLIOTECA", "LIBRARY"));
+        cab(ui, area.right() - 396.0, tr!("CATEGORÍA", "CATEGORY"));
+        cab(ui, area.right() - 196.0, tr!("CLASE", "CLASS"));
         ui.painter().line_segment([pos2(area.left(), area.top() + 30.0), pos2(area.right(), area.top() + 30.0)], Stroke::new(1.0_f32, DISPLAY_INK.linear_multiply(0.3)));
-        g_ayuda(ui, "CATEGORÍA: a qué motor va. CLASE: GRAND, UPRIGHT, E-PIANO… Un asterisco (*) = elegido a mano. Los (—) quedaron afuera: asignales categoría.");
+        g_ayuda(ui, tr!("CATEGORÍA: a qué motor va. CLASE: GRAND, UPRIGHT, E-PIANO… Un asterisco (*) = elegido a mano. Los (—) quedaron afuera: asignales categoría.", "CATEGORY: which engine it goes to. CLASS: GRAND, UPRIGHT, E-PIANO… An asterisk (*) = chosen by hand. Those with (—) were left out: give them a category."));
         let lista_r = Rect::from_min_max(pos2(area.left(), area.top() + 36.0), area.right_bottom());
         // (archivo, categoría efectiva, clase efectiva, motor para las clases, ¿aceptada?)
         let mut filas: Vec<(String, String, String, Option<engine::biblioteca::Motor>, bool)> = Vec::new();
@@ -4717,7 +4998,7 @@ mod ui {
                         hub.clasificar(archivo, sig.map(|n| CATS[n]), None);
                     }
                     // Clase: AUTO → las del motor → AUTO.
-                    let txt_clase = format!("{}{}", clase, if clase_forz.is_some() { " *" } else { "" });
+                    let txt_clase = format!("{}{}", crate::idioma::categoria(clase), if clase_forz.is_some() { " *" } else { "" });
                     if g_boton(ui, Rect::from_min_size(pos2(r.right() - 200.0, r.top() + 2.0), vec2(190.0, 36.0)), &format!("sort-clase-{i}-{archivo}"), &txt_clase, false) {
                         if let Some(m) = motor {
                             let clases = engine::biblioteca::clases_de_motor(*m);
@@ -4740,55 +5021,60 @@ mod ui {
         match pag {
             7 => g_menu_split(ui, setter, p, a),
             0 => {
+                g_seccion(ui, a, tr!("FUENTE DEL ÓRGANO", "ORGAN SOURCE"));
+                let lib = p.organ_sf2.value();
+                if g_texto(ui, a, tr!("SUENA", "PLAYS"), if lib { tr!("LIBRERÍA", "LIBRARY") } else { tr!("MOTOR B3", "B3 ENGINE") }, tr!("MOTOR B3: el órgano propio; todo lo de esta página es de él. LIBRERÍA: órganos grabados. Clic para cambiar.", "B3 ENGINE: the built-in organ; everything on this page belongs to it. LIBRARY: recorded organs. Click to switch.")) {
+                    set_bool(setter, &p.organ_sf2, !lib);
+                }
                 g_seccion(ui, a, "TONEWHEEL");
-                g_barra(ui, setter, a, &p.leakage, "LEAKAGE", "LEAKAGE: fuga entre ruedas vecinas (el «fantasma» del órgano real).");
-                g_barra(ui, setter, a, &p.og_xtalk, "CROSSTALK", "CROSSTALK: cada tecla deja pasar un poco de las nueve ruedas aunque las barras estén en cero (VB3: «un elemento muy importante del sonido»).");
-                g_barra(ui, setter, a, &p.og_shape, "GEN SHAPE", "GEN SHAPE: los discos reales no son senoides perfectas: agrega 2.º y 3.er armónico, más en las ruedas graves.");
-                g_barra(ui, setter, a, &p.og_cond, "GEN COND", "GEN COND: estado del generador (nuevo, gastado, sucio): wow & flutter del motor síncrono. La afinación de las 91 ruedas ya es la real de los engranajes del Hammond.");
+                g_barra(ui, setter, a, &p.leakage, "LEAKAGE", tr!("LEAKAGE: fuga entre ruedas vecinas (el «fantasma» del órgano real).", "LEAKAGE: leakage between neighbouring wheels (the «ghost» of the real organ)."));
+                g_barra(ui, setter, a, &p.og_xtalk, "CROSSTALK", tr!("CROSSTALK: cada tecla deja pasar un poco de las nueve ruedas aunque las barras estén en cero (VB3: «un elemento muy importante del sonido»).", "CROSSTALK: each key lets through a bit of all nine wheels even with the drawbars at zero (VB3: «a very important element of the sound»)."));
+                g_barra(ui, setter, a, &p.og_shape, "GEN SHAPE", tr!("GEN SHAPE: los discos reales no son senoides perfectas: agrega 2.º y 3.er armónico, más en las ruedas graves.", "GEN SHAPE: real discs are not perfect sine waves: adds 2nd and 3rd harmonics, more on the low wheels."));
+                g_barra(ui, setter, a, &p.og_cond, "GEN COND", tr!("GEN COND: estado del generador (nuevo, gastado, sucio): wow & flutter del motor síncrono. La afinación de las 91 ruedas ya es la real de los engranajes del Hammond.", "GEN COND: generator condition (new, worn, dirty): wow & flutter of the synchronous motor. The tuning of the 91 wheels is already that of the real Hammond gears."));
                 g_seccion(ui, b, "SPRING REVERB");
-                let tipos = ["MODEL", "TANQUE 1", "TANQUE 2"];
+                let tipos = ["MODEL", tr!("TANQUE 1", "TANK 1"), tr!("TANQUE 2", "TANK 2")];
                 let nombres_wav = ["", "Spring_CC0.wav", "Accutronics_Type4.wav"];
                 let t = (p.og_sptype.value().max(0) as usize).min(2);
                 let hay = t == 0 || hub.dir_config().join("Resortes").join(nombres_wav[t]).is_file() || hub.dir_fijas().join("Resortes").join(nombres_wav[t]).is_file();
-                let valor = if hay { tipos[t].to_string() } else { format!("{} (sintético)", tipos[t]) };
-                if g_texto(ui, b, "TYPE", &valor, "TYPE: MODEL = resorte por modelo de dispersión; TANQUE 1 / TANQUE 2 = convolución con la captura de un tanque real (carpeta Resortes: Spring_CC0.wav, Accutronics_Type4.wav); sin el archivo suena un IR sintético de prueba.") {
+                let valor = if hay { tipos[t].to_string() } else { trf!("{} (sintético)", "{} (synthetic)", tipos[t]) };
+                if g_texto(ui, b, "TYPE", &valor, tr!("TYPE: MODEL = resorte por modelo de dispersión; TANQUE 1 / TANQUE 2 = convolución con la captura de un tanque real (carpeta Resortes: Spring_CC0.wav, Accutronics_Type4.wav); sin el archivo suena un IR sintético de prueba.", "TYPE: MODEL = dispersive spring model; TANK 1 / TANK 2 = convolution with a capture of a real tank (Resortes folder: Spring_CC0.wav, Accutronics_Type4.wav); without the file a synthetic test IR plays.")) {
                     set_int(setter, &p.og_sptype, ((t + 1) % 3) as i32);
                 }
-                g_barra(ui, setter, b, &p.og_spring, "MIX", "MIX: reverb de resorte del órgano (va entre el preamp y el Leslie, como en el B3).");
-                g_barra(ui, setter, b, &p.og_spdec, "DECAY", "DECAY: duración y color del resorte (más largo y más oscuro).");
+                g_barra(ui, setter, b, &p.og_spring, "MIX", tr!("MIX: reverb de resorte del órgano (va entre el preamp y el Leslie, como en el B3).", "MIX: organ spring reverb (sits between preamp and Leslie, as on the B3)."));
+                g_barra(ui, setter, b, &p.og_spdec, "DECAY", tr!("DECAY: duración y color del resorte (más largo y más oscuro).", "DECAY: spring length and color (longer and darker)."));
             }
             1 => {
                 g_seccion(ui, a, "PERCUSSION");
-                g_barra(ui, setter, a, &p.og_pnorm, "NORM LEVEL", "NORM LEVEL: volumen de la percusión cuando el interruptor está en NORMAL (el de fábrica es 62).");
-                g_barra(ui, setter, a, &p.og_psoft, "SOFT LEVEL", "SOFT LEVEL: volumen de la percusión cuando está en SOFT (el de fábrica es 28).");
-                g_barra(ui, setter, a, &p.og_pfast, "FAST DECAY", "FAST DECAY: cuánto dura la percusión con el interruptor en FAST (de 0,05 a 0,8 s; de fábrica 0,3 s).");
-                g_barra(ui, setter, a, &p.og_pslow, "SLOW DECAY", "SLOW DECAY: cuánto dura la percusión con el interruptor en SLOW (de 0,3 a 3 s; de fábrica 1 s).");
-                g_barra(ui, setter, a, &p.og_percloss, "PERC LOSS", "PERC LOSS: cuánto bajan las barras cuando la percusión está en NORMAL (el VB3-II la llama «loudness loss»; 100 = 6 dB). En SOFT no pierden nada.");
-                if g_texto(ui, a, "1' DROPOUT", if p.og_pdrop.value() { "ON" } else { "OFF" }, "1' DROPOUT: con ON la percusión silencia la barra de 1' (como el B-3); con OFF la barra de 1' sigue sonando.") {
+                g_barra(ui, setter, a, &p.og_pnorm, "NORM LEVEL", tr!("NORM LEVEL: volumen de la percusión cuando el interruptor está en NORMAL (el de fábrica es 62).", "NORM LEVEL: percussion volume with the switch on NORMAL (factory is 62)."));
+                g_barra(ui, setter, a, &p.og_psoft, "SOFT LEVEL", tr!("SOFT LEVEL: volumen de la percusión cuando está en SOFT (el de fábrica es 28).", "SOFT LEVEL: percussion volume on SOFT (factory is 28)."));
+                g_barra(ui, setter, a, &p.og_pfast, "FAST DECAY", tr!("FAST DECAY: cuánto dura la percusión con el interruptor en FAST (de 0,05 a 0,8 s; de fábrica 0,3 s).", "FAST DECAY: how long percussion lasts with the switch on FAST (0.05 to 0.8 s; factory 0.3 s)."));
+                g_barra(ui, setter, a, &p.og_pslow, "SLOW DECAY", tr!("SLOW DECAY: cuánto dura la percusión con el interruptor en SLOW (de 0,3 a 3 s; de fábrica 1 s).", "SLOW DECAY: how long percussion lasts with the switch on SLOW (0.3 to 3 s; factory 1 s)."));
+                g_barra(ui, setter, a, &p.og_percloss, "PERC LOSS", tr!("PERC LOSS: cuánto bajan las barras cuando la percusión está en NORMAL (el VB3-II la llama «loudness loss»; 100 = 6 dB). En SOFT no pierden nada.", "PERC LOSS: how much the drawbars drop when percussion is on NORMAL (VB3-II calls it «loudness loss»; 100 = 6 dB). On SOFT they lose nothing."));
+                if g_texto(ui, a, "1' DROPOUT", if p.og_pdrop.value() { "ON" } else { "OFF" }, tr!("1' DROPOUT: con ON la percusión silencia la barra de 1' (como el B-3); con OFF la barra de 1' sigue sonando.", "1' DROPOUT: ON, percussion mutes the 1' drawbar (like the B-3); OFF, the 1' drawbar keeps sounding.")) {
                     set_bool(setter, &p.og_pdrop, !p.og_pdrop.value());
                 }
                 g_seccion(ui, b, "KEY CLICK");
-                g_barra(ui, setter, b, &p.click, "CLICK LEVEL", "CLICK LEVEL: el golpecito al cerrar los contactos (cuanto más, más seco).");
-                g_barra(ui, setter, b, &p.og_cklen, "CLICK LENGTH", "CLICK LENGTH: cuánto dura el click (de 0,5 a 6 ms).");
-                g_barra(ui, setter, b, &p.og_ckcol, "CLICK COLOR", "CLICK COLOR: del click oscuro y de madera al brillante y metálico.");
-                g_barra(ui, setter, b, &p.og_relclk, "REL CLICK", "REL CLICK: cuanto más alto, más seco el corte al soltar la tecla (click de suelta).");
-                g_barra(ui, setter, b, &p.og_bounce, "BOUNCE", "BOUNCE: los contactos rebotan un instante al cerrarse (micro-cortes en los primeros milisegundos).");
+                g_barra(ui, setter, b, &p.click, "CLICK LEVEL", tr!("CLICK LEVEL: el golpecito al cerrar los contactos (cuanto más, más seco).", "CLICK LEVEL: the little knock as the contacts close (the more, the sharper)."));
+                g_barra(ui, setter, b, &p.og_cklen, "CLICK LENGTH", tr!("CLICK LENGTH: cuánto dura el click (de 0,5 a 6 ms).", "CLICK LENGTH: how long the click lasts (0.5 to 6 ms)."));
+                g_barra(ui, setter, b, &p.og_ckcol, "CLICK COLOR", tr!("CLICK COLOR: del click oscuro y de madera al brillante y metálico.", "CLICK COLOR: from dark, woody click to bright and metallic."));
+                g_barra(ui, setter, b, &p.og_relclk, "REL CLICK", tr!("REL CLICK: cuanto más alto, más seco el corte al soltar la tecla (click de suelta).", "REL CLICK: the higher, the sharper the cut when releasing the key (release click)."));
+                g_barra(ui, setter, b, &p.og_bounce, "BOUNCE", tr!("BOUNCE: los contactos rebotan un instante al cerrarse (micro-cortes en los primeros milisegundos).", "BOUNCE: contacts bounce for an instant as they close (micro-cuts in the first milliseconds)."));
             }
             2 => {
                 g_seccion(ui, a, "ROTARY");
-                g_barra(ui, setter, a, &p.leslie_dry, "DRY LEAK", "DRY LEAK: cuánto sonido directo se escapa del cajón del Leslie.");
-                g_barra(ui, setter, a, &p.leslie_horn_eq, "HORN EQ", "HORN EQ: color de la bocina del Leslie.");
-                g_barra(ui, setter, a, &p.leslie_spread, "SPREAD", "SPREAD: separación de los micrófonos del Leslie.");
-                g_barra(ui, setter, a, &p.leslie_doppler, "DOPPLER", "DOPPLER: cuánto cambia la altura con el giro de la bocina.");
-                g_barra(ui, setter, a, &p.og_cab, "CAB IR", "CAB IR: filtra la bocina con 8 respuestas medidas de un parlante rotatorio (N, NE, E…), mezcladas según hacia dónde mira la bocina. 0 = apagado. IR de Conner (IR-Library, MIT).");
+                g_barra(ui, setter, a, &p.leslie_dry, "DRY LEAK", tr!("DRY LEAK: cuánto sonido directo se escapa del cajón del Leslie.", "DRY LEAK: how much direct sound escapes the Leslie cabinet."));
+                g_barra(ui, setter, a, &p.leslie_horn_eq, "HORN EQ", tr!("HORN EQ: color de la bocina del Leslie.", "HORN EQ: color of the Leslie horn."));
+                g_barra(ui, setter, a, &p.leslie_spread, "SPREAD", tr!("SPREAD: separación de los micrófonos del Leslie.", "SPREAD: separation of the Leslie microphones."));
+                g_barra(ui, setter, a, &p.leslie_doppler, "DOPPLER", tr!("DOPPLER: cuánto cambia la altura con el giro de la bocina.", "DOPPLER: how much the pitch changes with the horn rotation."));
+                g_barra(ui, setter, a, &p.og_cab, "CAB IR", tr!("CAB IR: filtra la bocina con 8 respuestas medidas de un parlante rotatorio (N, NE, E…), mezcladas según hacia dónde mira la bocina. 0 = apagado. IR de Conner (IR-Library, MIT).", "CAB IR: filters the horn with 8 measured responses of a rotary speaker (N, NE, E…), blended by where the horn points. 0 = off. IR by Conner (IR-Library, MIT)."));
                 g_seccion(ui, b, "EQUALIZER");
-                g_barra(ui, setter, b, &p.eq_bass, "BASS", "BASS: graves del equalizador de efectos.");
-                g_barra(ui, setter, b, &p.eq_treble, "TREBLE", "TREBLE: agudos del equalizador de efectos.");
+                g_barra(ui, setter, b, &p.eq_bass, "BASS", tr!("BASS: graves del equalizador de efectos.", "BASS: low end of the effects equalizer."));
+                g_barra(ui, setter, b, &p.eq_treble, "TREBLE", tr!("TREBLE: agudos del equalizador de efectos.", "TREBLE: high end of the effects equalizer."));
                 g_seccion(ui, b, "SPKR · DELAY · REVERB");
-                g_barra(ui, setter, b, &p.drv_tone, "AMP TONE", "AMP TONE: inclina el timbre del ampli de SPKR / COMP (izquierda cálido, derecha brillante).");
-                g_barra(ui, setter, b, &p.drv_level, "AMP LEVEL", "AMP LEVEL: volumen de salida del ampli de SPKR / COMP (centro = sin cambio, ±12 dB).");
-                g_barra(ui, setter, b, &p.delay_time, "DELAY TIME", "DELAY TIME: tiempo del eco, ajuste fino (TEMPO TAP en el panel lo fija a golpes).");
-                g_barra(ui, setter, b, &p.rev_size, "REVERB SIZE", "REVERB SIZE: ajuste fino del tamaño; se suma al tipo elegido (HALL es más grande que STAGE y ROOM).");
+                g_barra(ui, setter, b, &p.drv_tone, "AMP TONE", tr!("AMP TONE: inclina el timbre del ampli de SPKR / COMP (izquierda cálido, derecha brillante).", "AMP TONE: tilts the SPKR / COMP amp tone (left warm, right bright)."));
+                g_barra(ui, setter, b, &p.drv_level, "AMP LEVEL", tr!("AMP LEVEL: volumen de salida del ampli de SPKR / COMP (centro = sin cambio, ±12 dB).", "AMP LEVEL: SPKR / COMP amp output volume (center = unchanged, ±12 dB)."));
+                g_barra(ui, setter, b, &p.delay_time, "DELAY TIME", tr!("DELAY TIME: tiempo del eco, ajuste fino (TEMPO TAP en el panel lo fija a golpes).", "DELAY TIME: echo time, fine adjust (TEMPO TAP on the panel sets it by tapping)."));
+                g_barra(ui, setter, b, &p.rev_size, "REVERB SIZE", tr!("REVERB SIZE: ajuste fino del tamaño; se suma al tipo elegido (HALL es más grande que STAGE y ROOM).", "REVERB SIZE: fine adjust of the size; added to the chosen type (HALL is bigger than STAGE and ROOM)."));
             }
             3 => {
                 let apr = p.apr.clone();
@@ -4797,37 +5083,37 @@ mod ui {
                 if g_boton(ui, Rect::from_min_size(pos2(a.x, y), vec2(210.0, 40.0)), "learn", if apr.encendido() { "LEARN: ON" } else { "LEARN: OFF" }, apr.encendido()) {
                     apr.alternar();
                 }
-                if g_boton(ui, Rect::from_min_size(pos2(a.x + 224.0, y), vec2(210.0, 40.0)), "borrar", "BORRAR TODO", false) {
+                if g_boton(ui, Rect::from_min_size(pos2(a.x + 224.0, y), vec2(210.0, 40.0)), "borrar", tr!("BORRAR TODO", "CLEAR ALL"), false) {
                     apr.borrar_todo();
                 }
                 a.y += 52.0;
-                g_ayuda(ui, "LEARN ON: tocá una perilla o barra y mové el mando de tu controlador: queda enlazado. Los enlaces se guardan solos.");
+                g_ayuda(ui, tr!("LEARN ON: tocá una perilla o barra y mové el mando de tu controlador: queda enlazado. Los enlaces se guardan solos.", "LEARN ON: click a knob or drawbar and move the control on your controller: they get linked. Links are saved automatically."));
                 let msg = apr.mensaje.lock().map(|m| m.clone()).unwrap_or_default();
                 if !msg.is_empty() {
                     ui.painter().text(pos2(a.x, a.y), Align2::LEFT_TOP, msg, skin::f_lcd(21.0), Color32::from_rgb(255, 214, 40));
                 }
-                g_seccion(ui, b, "ENLACES");
+                g_seccion(ui, b, tr!("ENLACES", "LINKS"));
                 for (i, l) in apr.lista().into_iter().take(8).enumerate() {
                     ui.painter().with_clip_rect(Rect::from_min_size(pos2(b.x, b.y + i as f32 * 30.0), vec2(b.w, 30.0))).text(pos2(b.x + 6.0, b.y + i as f32 * 30.0 + 4.0), Align2::LEFT_TOP, l, skin::f_lcd(20.0), DISPLAY_INK);
                 }
             }
             4 => {
                 let esc = hub.escaneo();
-                g_seccion(ui, a, "BIBLIOTECAS");
-                g_info(ui, a, "ENCONTRADAS", &format!("{}", esc.fichas.len()));
-                g_info(ui, a, "SIN CLASIFICAR", &format!("{}", esc.pendientes));
-                g_info(ui, a, "FUERA DE ALCANCE", &format!("{}", esc.afuera));
+                g_seccion(ui, a, tr!("BIBLIOTECAS", "LIBRARIES"));
+                g_info(ui, a, tr!("ENCONTRADAS", "FOUND"), &format!("{}", esc.fichas.len()));
+                g_info(ui, a, tr!("SIN CLASIFICAR", "UNCLASSIFIED"), &format!("{}", esc.pendientes));
+                g_info(ui, a, tr!("FUERA DE ALCANCE", "OUT OF SCOPE"), &format!("{}", esc.afuera));
                 let y = a.y + 6.0;
-                if g_boton(ui, Rect::from_min_size(pos2(a.x, y), vec2(300.0, 42.0)), "escanear", if hub.escaneando() { "ESCANEANDO…" } else { "ESCANEAR CARPETAS" }, hub.escaneando()) {
+                if g_boton(ui, Rect::from_min_size(pos2(a.x, y), vec2(300.0, 42.0)), "escanear", if hub.escaneando() { "ESCANEANDO…" } else { tr!("ESCANEAR CARPETAS", "SCAN FOLDERS") }, hub.escaneando()) {
                     hub.escanear();
                 }
-                g_seccion(ui, b, "CARPETA DE CONFIGURACIÓN");
+                g_seccion(ui, b, tr!("CARPETA DE CONFIGURACIÓN", "SETTINGS FOLDER"));
                 ui.painter().text(pos2(b.x + 6.0, b.y + 2.0), Align2::LEFT_TOP, format!("{}", hub.dir_config().display()), skin::f_lcd(19.0), DISPLAY_INK);
                 ui.painter().text(pos2(b.x + 6.0, b.y + 40.0), Align2::LEFT_TOP, "Bibliotecas\\  carpetas.txt\n nordicoe_bibliotecas.ini\n Sonidos\\  SonidosPiano\\  Presets\\", skin::f_lcd(19.0), DISPLAY_INK.linear_multiply(0.65));
             }
             _ => {
-                g_seccion(ui, a, "TIPOGRAFÍA DEL LCD");
-                g_ayuda(ui, "Tocá una tipografía para probarla: cambia todo este LCD (editor y menú). Queda guardada.");
+                g_seccion(ui, a, tr!("TIPOGRAFÍA DEL LCD", "LCD TYPEFACE"));
+                g_ayuda(ui, tr!("Tocá una tipografía para probarla: cambia todo este LCD (editor y menú). Queda guardada.", "Click a typeface to try it: it changes this whole LCD (editor and menu). It is remembered."));
                 let n = skin::FUENTES_LCD.len();
                 for (i, (familia, nombre, k)) in skin::FUENTES_LCD.iter().enumerate() {
                     let col = if i < n / 2 { &mut *a } else { &mut *b };
@@ -4885,41 +5171,41 @@ mod ui {
 
     /// Qué hace cada parámetro (por su nombre en el plugin).
     fn info_param(nombre: &str) -> &'static str {
-        match nombre {
-            "Master" => "MASTER LEVEL: volumen general de todo el instrumento.",
-            "Órgano: nivel" => "LEVEL del órgano: volumen del órgano en la mezcla.",
-            "Piano: nivel" => "LEVEL del piano: volumen del piano en la mezcla.",
-            "Cuerdas: nivel" => "LEVEL del sample synth: volumen de las cuerdas/muestras en la mezcla.",
-            "Saturación" => "DRIVE: cuánto se calienta el ampli del órgano (más = más saturación).",
-            "Tono" => "TONE: brillo del ampli del órgano.",
-            "Click" => "KEY CLICK: nivel del golpe de contacto al tocar una tecla del órgano.",
-            "Fuga" => "LEAKAGE: fuga de las otras ruedas fónicas, el zumbido de fondo del órgano real.",
-            "Graves" => "BASS: realza o recorta los graves de toda la mezcla.",
-            "Agudos" => "TREBLE: realza o recorta los agudos de toda la mezcla.",
-            "Delay: tiempo" => "TIME: separación entre una repetición y la siguiente.",
-            "Delay: repeticiones" => "FEEDBACK: cuántas veces se repite el eco.",
-            "Delay: mezcla" => "DRY / WET del delay: cuánto eco se mezcla con el sonido seco.",
-            "Reverb: tamaño" => "SIZE: tamaño de la sala del reverb (más grande = cola más larga).",
-            "Reverb: mezcla" => "DRY / WET del reverb: cuánta reverberación se mezcla con el sonido seco.",
-            "Auto gain" => "AUTO GAIN: iguala el volumen entre sonidos. Apagado a la izquierda; al subirla lleva con calma lo que tocás hacia ese nivel.",
-            "Velocity" => "VELOCITY: sensibilidad de las teclas (5 = normal; 0 = todas con la misma fuerza; 10 = más contraste).",
-            "Efecto 1: velocidad" => "SPEED de EFFECT 1.",
-            "Efecto 2: velocidad" => "SPEED de EFFECT 2.",
-            "Drive: ganancia" => "DRIVE: cuánto se empuja la señal contra la saturación (escala logarítmica, con compensación de volumen).",
-            "Drive: tono" => "TONE: inclina el espectro alrededor de 1 kHz. Izquierda = cálido, derecha = brillante.",
-            "Drive: nivel" => "LEVEL: volumen de salida del drive (centro = sin cambio, ±12 dB).",
-            "Ataque" => "ATTACK de las cuerdas: qué tan rápido entra el sonido.",
-            "Suelta" => "RELEASE: cuánto tarda en apagarse al soltar la tecla.",
-            "Brillo" => "BRIGHT: brillo del timbre de las cuerdas.",
-            "Ensemble" => "ENSEMBLE: grosor del efecto coro de las cuerdas.",
-            "Sample: attack" => "ATTACK de la biblioteca: 0 respeta el ataque original de la muestra; más hace que entre más lento.",
-            "Sample: decay/release" => "DECAY / RELEASE: a la izquierda el sonido decae aunque mantengas la tecla; al centro sostiene; a la derecha alarga la caída al soltar.",
-            "Piano: brillo" => "BRIGHT: brillo del timbre del piano.",
-            "Piano: duración" => "DECAY: cuánto tarda en apagarse la nota con la tecla apretada.",
-            "Piano: resonancia de cuerdas" => "STR RES: resonancia por simpatía de las otras cuerdas del piano.",
-            "Piano: toque" => "TOUCH (KBD TOUCH): curva de respuesta a la fuerza; más alto = llega a las notas fuertes con menos fuerza.",
-            "Trémolo" => "TREM: profundidad del trémolo del piano eléctrico.",
-            "Trémolo: velocidad" => "RATE: velocidad del trémolo del piano eléctrico.",
+        match crate::idioma::nombre_es(nombre) {
+            "Master" => tr!("MASTER LEVEL: volumen general de todo el instrumento.", "MASTER LEVEL: overall volume of the whole instrument."),
+            "Órgano: nivel" => tr!("LEVEL del órgano: volumen del órgano en la mezcla.", "Organ LEVEL: organ volume in the mix."),
+            "Piano: nivel" => tr!("LEVEL del piano: volumen del piano en la mezcla.", "Piano LEVEL: piano volume in the mix."),
+            "Cuerdas: nivel" => tr!("LEVEL del sample synth: volumen de las cuerdas/muestras en la mezcla.", "Sample synth LEVEL: strings/samples volume in the mix."),
+            "Saturación" => tr!("DRIVE: cuánto se calienta el ampli del órgano (más = más saturación).", "DRIVE: how hot the organ amp runs (more = more saturation)."),
+            "Tono" => tr!("TONE: brillo del ampli del órgano.", "TONE: organ amp brightness."),
+            "Click" => tr!("KEY CLICK: nivel del golpe de contacto al tocar una tecla del órgano.", "KEY CLICK: level of the contact knock when pressing an organ key."),
+            "Fuga" => tr!("LEAKAGE: fuga de las otras ruedas fónicas, el zumbido de fondo del órgano real.", "LEAKAGE: leakage from the other tonewheels, the background hum of the real organ."),
+            "Graves" => tr!("BASS: realza o recorta los graves de toda la mezcla.", "BASS: boosts or cuts the low end of the whole mix."),
+            "Agudos" => tr!("TREBLE: realza o recorta los agudos de toda la mezcla.", "TREBLE: boosts or cuts the high end of the whole mix."),
+            "Delay: tiempo" => tr!("TIME: separación entre una repetición y la siguiente.", "TIME: gap between one repeat and the next."),
+            "Delay: repeticiones" => tr!("FEEDBACK: cuántas veces se repite el eco.", "FEEDBACK: how many times the echo repeats."),
+            "Delay: mezcla" => tr!("DRY / WET del delay: cuánto eco se mezcla con el sonido seco.", "Delay DRY / WET: how much echo is mixed with the dry sound."),
+            "Reverb: tamaño" => tr!("SIZE: tamaño de la sala del reverb (más grande = cola más larga).", "SIZE: reverb room size (bigger = longer tail)."),
+            "Reverb: mezcla" => tr!("DRY / WET del reverb: cuánta reverberación se mezcla con el sonido seco.", "Reverb DRY / WET: how much reverb is mixed with the dry sound."),
+            "Auto gain" => tr!("AUTO GAIN: iguala el volumen entre sonidos. Apagado a la izquierda; al subirla lleva con calma lo que tocás hacia ese nivel.", "AUTO GAIN: evens out volume between sounds. Off at the left; raising it gently brings what you play towards that level."),
+            "Velocity" => tr!("VELOCITY: sensibilidad de las teclas (5 = normal; 0 = todas con la misma fuerza; 10 = más contraste).", "VELOCITY: key sensitivity (5 = normal; 0 = all the same strength; 10 = more contrast)."),
+            "Efecto 1: velocidad" => tr!("SPEED de EFFECT 1.", "EFFECT 1 SPEED."),
+            "Efecto 2: velocidad" => tr!("SPEED de EFFECT 2.", "EFFECT 2 SPEED."),
+            "Drive: ganancia" => tr!("DRIVE: cuánto se empuja la señal contra la saturación (escala logarítmica, con compensación de volumen).", "DRIVE: how hard the signal is pushed into saturation (logarithmic, with volume compensation)."),
+            "Drive: tono" => tr!("TONE: inclina el espectro alrededor de 1 kHz. Izquierda = cálido, derecha = brillante.", "TONE: tilts the spectrum around 1 kHz. Left = warm, right = bright."),
+            "Drive: nivel" => tr!("LEVEL: volumen de salida del drive (centro = sin cambio, ±12 dB).", "LEVEL: drive output volume (center = unchanged, ±12 dB)."),
+            "Ataque" => tr!("ATTACK de las cuerdas: qué tan rápido entra el sonido.", "Strings ATTACK: how fast the sound comes in."),
+            "Suelta" => tr!("RELEASE: cuánto tarda en apagarse al soltar la tecla.", "RELEASE: how long it takes to fade after releasing the key."),
+            "Brillo" => tr!("BRIGHT: brillo del timbre de las cuerdas.", "BRIGHT: brightness of the strings tone."),
+            "Ensemble" => tr!("ENSEMBLE: grosor del efecto coro de las cuerdas.", "ENSEMBLE: thickness of the strings chorus."),
+            "Sample: attack" => tr!("ATTACK de la biblioteca: 0 respeta el ataque original de la muestra; más hace que entre más lento.", "Library ATTACK: 0 keeps the sample's own attack; more makes it come in slower."),
+            "Sample: decay/release" => tr!("DECAY / RELEASE: a la izquierda el sonido decae aunque mantengas la tecla; al centro sostiene; a la derecha alarga la caída al soltar.", "DECAY / RELEASE: left, the sound decays even while you hold the key; center sustains; right, longer fade on release."),
+            "Piano: brillo" => tr!("BRIGHT: brillo del timbre del piano.", "BRIGHT: brightness of the piano tone."),
+            "Piano: duración" => tr!("DECAY: cuánto tarda en apagarse la nota con la tecla apretada.", "DECAY: how long the note takes to fade with the key held."),
+            "Piano: resonancia de cuerdas" => tr!("STR RES: resonancia por simpatía de las otras cuerdas del piano.", "STR RES: sympathetic resonance of the other piano strings."),
+            "Piano: toque" => tr!("TOUCH (KBD TOUCH): curva de respuesta a la fuerza; más alto = llega a las notas fuertes con menos fuerza.", "TOUCH (KBD TOUCH): strength response curve; higher = reaches loud notes with less force."),
+            "Trémolo" => tr!("TREM: profundidad del trémolo del piano eléctrico.", "TREM: electric piano tremolo depth."),
+            "Trémolo: velocidad" => tr!("RATE: velocidad del trémolo del piano eléctrico.", "RATE: electric piano tremolo speed."),
             _ => "",
         }
     }
@@ -4927,39 +5213,39 @@ mod ui {
     /// Ayuda de las filas con LED, por su rótulo.
     fn info_fila(texto: &str) -> &'static str {
         match texto {
-            "SUSTPED" => "SUSTPED: el pedal de sustain (CC 64) actúa sobre este canal.",
-            "OFF" => "ROTARY apagado: el órgano suena sin Leslie.",
-            "STOP" => "Leslie parado (los rotores quietos).",
-            "SLOW" => "Leslie lento (efecto coro).",
-            "FAST" => "Leslie rápido (efecto trémolo). También se cambia con la rueda de modulación.",
-            "B3" => "Órgano tonewheel propio (rueda fónica sintetizada).",
-            "LIBRARY" => "Usa una biblioteca SF2 en lugar de la síntesis propia. La lista aparece en el LCD.",
-            "ENSEMBLE" => "Cuerdas tipo ensemble (sintetizadas).",
-            "SYNTH" => "Cuerdas de sintetizador (sintetizadas).",
-            "CHOIR" => "Coro (sintetizado).",
-            "ORCHESTRA" => "Orquesta (sintetizada).",
-            "E PIANO" => "Piano eléctrico (Rhodes o Wurlitzer).",
-            "CLAV" => "Clavinet.",
-            "UPRIGHT" => "Piano vertical.",
-            "GRAND" => "Piano de cola.",
-            "RHODES" => "Modelo Rhodes del piano eléctrico.",
-            "WURLY" => "Modelo Wurlitzer del piano eléctrico.",
-            "LONG REL" => "LONG RELEASE: alarga la caída al soltar la tecla para tocar más ligado.",
+            "SUSTPED" => tr!("SUSTPED: el pedal de sustain (CC 64) actúa sobre este canal.", "SUSTPED: the sustain pedal (CC 64) acts on this channel."),
+            "OFF" => tr!("ROTARY apagado: el órgano suena sin Leslie.", "ROTARY off: the organ plays without Leslie."),
+            "STOP" => tr!("Leslie parado (los rotores quietos).", "Leslie stopped (rotors still)."),
+            "SLOW" => tr!("Leslie lento (efecto coro).", "Leslie slow (chorale effect)."),
+            "FAST" => tr!("Leslie rápido (efecto trémolo). También se cambia con la rueda de modulación.", "Leslie fast (tremolo effect). Also changes with the mod wheel."),
+            "B3" => tr!("Órgano tonewheel propio (rueda fónica sintetizada).", "Built-in tonewheel organ (synthesized)."),
+            "LIBRARY" => tr!("Usa una biblioteca SF2 en lugar de la síntesis propia. La lista aparece en el LCD.", "Uses an SF2 library instead of the built-in synthesis. The list shows on the LCD."),
+            "ENSEMBLE" => tr!("Cuerdas tipo ensemble (sintetizadas).", "Ensemble strings (synthesized)."),
+            "SYNTH" => tr!("Cuerdas de sintetizador (sintetizadas).", "Synth strings (synthesized)."),
+            "CHOIR" => tr!("Coro (sintetizado).", "Choir (synthesized)."),
+            "ORCHESTRA" => tr!("Orquesta (sintetizada).", "Orchestra (synthesized)."),
+            "E PIANO" => tr!("Piano eléctrico (Rhodes o Wurlitzer).", "Electric piano (Rhodes or Wurlitzer)."),
+            "CLAV" => tr!("Clavinet.", "Clavinet."),
+            "UPRIGHT" => tr!("Piano vertical.", "Upright piano."),
+            "GRAND" => tr!("Piano de cola.", "Grand piano."),
+            "RHODES" => tr!("Modelo Rhodes del piano eléctrico.", "Rhodes model of the electric piano."),
+            "WURLY" => tr!("Modelo Wurlitzer del piano eléctrico.", "Wurlitzer model of the electric piano."),
+            "LONG REL" => tr!("LONG RELEASE: alarga la caída al soltar la tecla para tocar más ligado.", "LONG RELEASE: longer fade on release, to play more legato."),
             _ => "",
         }
     }
 
     fn info_barra(rotulo: &str) -> &'static str {
         match rotulo {
-            "16'" => "Barra 16': una octava por debajo de la nota (graves, cuerpo).",
-            "5⅓'" => "Barra 5⅓': una quinta por encima de la nota 16' (graves con carácter).",
-            "8'" => "Barra 8': la nota tal cual (fundamental).",
-            "4'" => "Barra 4': una octava arriba (brillo).",
-            "2⅔'" => "Barra 2⅔': octava y quinta arriba (cuerpo nasal).",
-            "2'" => "Barra 2': dos octavas arriba (brillo).",
-            "1⅗'" => "Barra 1⅗': dos octavas y tercera arriba (color).",
-            "1⅓'" => "Barra 1⅓': dos octavas y quinta arriba (color).",
-            "1'" => "Barra 1': tres octavas arriba (aire, brillo extremo).",
+            "16'" => tr!("Barra 16': una octava por debajo de la nota (graves, cuerpo).", "Drawbar 16': one octave below the note (bass, body)."),
+            "5⅓'" => tr!("Barra 5⅓': una quinta por encima de la nota 16' (graves con carácter).", "Drawbar 5⅓': a fifth above the 16' note (bass with character)."),
+            "8'" => tr!("Barra 8': la nota tal cual (fundamental).", "Drawbar 8': the note itself (fundamental)."),
+            "4'" => tr!("Barra 4': una octava arriba (brillo).", "Drawbar 4': one octave up (brightness)."),
+            "2⅔'" => tr!("Barra 2⅔': octava y quinta arriba (cuerpo nasal).", "Drawbar 2⅔': octave and fifth up (nasal body)."),
+            "2'" => tr!("Barra 2': dos octavas arriba (brillo).", "Drawbar 2': two octaves up (brightness)."),
+            "1⅗'" => tr!("Barra 1⅗': dos octavas y tercera arriba (color).", "Drawbar 1⅗': two octaves and a third up (color)."),
+            "1⅓'" => tr!("Barra 1⅓': dos octavas y quinta arriba (color).", "Drawbar 1⅓': two octaves and a fifth up (color)."),
+            "1'" => tr!("Barra 1': tres octavas arriba (aire, brillo extremo).", "Drawbar 1': three octaves up (air, extreme brightness)."),
             _ => "",
         }
     }
@@ -4991,7 +5277,7 @@ mod ui {
         let tinte = if abajo { Color32::from_gray(190) } else if resp.hovered() { Color32::WHITE } else { Color32::from_gray(240) };
         skin::imagen(p, sp, r.expand(menor * 0.07), tinte);
         match tomar_tip(ui) {
-            Some(t) => resp.on_hover_text(t),
+            Some(t) => resp.ayuda(t),
             None => resp,
         }
     }
@@ -5016,7 +5302,7 @@ mod ui {
         let id = egui::Id::new(("perilla-select", motor as u8));
         let r = ui.interact(Rect::from_center_size(c, vec2(diam + 6.0, diam + 6.0)), id, Sense::click_and_drag());
         let (sonido, banco) = gesto_select(ui, &r);
-        r.on_hover_text(ayuda);
+        r.ayuda(ayuda);
         let pasos = ui.ctx().data(|d| d.get_temp::<i32>(id)).unwrap_or(0) + sonido + banco;
         ui.ctx().data_mut(|d| d.insert_temp(id, pasos));
         let spr = &sk.knob;
@@ -5036,8 +5322,8 @@ mod ui {
         ui.painter().text(pos2(x + 13.0, y), Align2::LEFT_CENTER, texto, skin::f_cond(10.5), if on { SERIGRAFIA } else { Color32::from_rgb(196, 196, 190) });
         let explicita = tomar_tip(ui);
         match explicita {
-            Some(t) => resp.on_hover_text(t),
-            None if !info_fila(texto).is_empty() => resp.on_hover_text(info_fila(texto)),
+            Some(t) => resp.ayuda(t),
+            None if !info_fila(texto).is_empty() => resp.ayuda(info_fila(texto)),
             None => resp,
         }
     }
@@ -5092,10 +5378,10 @@ mod ui {
         if !label.is_empty() {
             p.text(c + vec2(0.0, r + 15.0), Align2::CENTER_CENTER, label, skin::f_cond(10.0), tinta);
         }
-        let valor = param.normalized_value_to_string(n, true);
+        let valor = crate::idioma::valor(param.normalized_value_to_string(n, true));
         let explicita = tomar_tip(ui);
         let desc = explicita.unwrap_or_else(|| info_param(param.name()).to_string());
-        resp.on_hover_text(if desc.is_empty() { valor } else { format!("{desc}\nValor: {valor}") });
+        resp.ayuda(if desc.is_empty() { valor } else { format!("{desc}\nValor: {valor}") });
     }
 
     /// Módulo del panel: cuerpo negro con sombra, cabecera crema con el título y (opcional) la placa crema
@@ -5155,7 +5441,7 @@ mod ui {
         knob_n(ui, setter, nivel, "", o + vec2(31.0, 43.0), 28.0, true, true);
         // ON / OFF del canal.
         led(ui, o + vec2(70.0, 21.0), on.value(), true);
-        tip(ui, "ON: enciende o apaga este canal. Los canales encendidos suenan juntos y se mezclan con su LEVEL.");
+        tip(ui, tr!("ON: enciende o apaga este canal. Los canales encendidos suenan juntos y se mezclan con su LEVEL.", "ON: turns this channel on or off. Channels that are on play together and are mixed with their LEVEL."));
         if pill(ui, Rect::from_min_size(o + vec2(59.0, 30.0), vec2(22.0, 15.0)), Pill::Negro).clicked() {
             set_bool(setter, on, !on.value());
         }
@@ -5169,7 +5455,7 @@ mod ui {
             led(ui, pos2(x, o.y + 22.0), if opcion_split::habilitado() { actual == v } else { on.value() }, true);
             rotulo(ui, pos2(x + 6.0, o.y + 22.0), Align2::LEFT_CENTER, rot, 10.0, t);
         }
-        tip(ui, "ZONE SELECT: elige si el canal suena en la zona LO (izquierda del KB SPLIT) o UP (derecha). Con KB SPLIT apagado suena en todo el teclado.");
+        tip(ui, tr!("ZONE SELECT: elige si el canal suena en la zona LO (izquierda del KB SPLIT) o UP (derecha). Con KB SPLIT apagado suena en todo el teclado.", "ZONE SELECT: chooses whether the channel plays on the LO zone (left of the KB SPLIT) or UP (right). With KB SPLIT off it plays on the whole keyboard."));
         if pill(ui, Rect::from_min_size(pos2(zx + 3.0, o.y + 31.0), vec2(46.0, 18.0)), Pill::Crema).clicked() {
             if opcion_split::habilitado() {
                 elegir_zona(setter, p, zona, if actual == ZonaChoice::Lo { ZonaChoice::Up } else { ZonaChoice::Lo });
@@ -5185,7 +5471,7 @@ mod ui {
         let (_, _, _, oct, sust) = canal_de(p, m);
         let v = oct.value();
         rotulo(ui, pos2(x + 24.0, y0), Align2::CENTER_CENTER, "OCTAVE UP", 9.5, SERIGRAFIA);
-        tip(ui, "OCTAVE UP: sube este canal una octava (hasta +2).");
+        tip(ui, tr!("OCTAVE UP: sube este canal una octava (hasta +2).", "OCTAVE UP: raises this channel one octave (up to +2)."));
         if pill(ui, Rect::from_min_size(pos2(x + 2.0, y0 + 7.0), vec2(44.0, 19.0)), Pill::Gris).clicked() && v < 2 {
             set_int(setter, oct, v + 1);
         }
@@ -5194,7 +5480,7 @@ mod ui {
             set_bool(setter, sust, !sust.value());
         }
         rotulo(ui, pos2(x + 24.0, y0 + 58.0), Align2::CENTER_CENTER, "OCTAVE DOWN", 9.5, SERIGRAFIA);
-        tip(ui, "OCTAVE DOWN: baja este canal una octava (hasta -2).");
+        tip(ui, tr!("OCTAVE DOWN: baja este canal una octava (hasta -2).", "OCTAVE DOWN: lowers this channel one octave (down to -2)."));
         if pill(ui, Rect::from_min_size(pos2(x + 2.0, y0 + 65.0), vec2(44.0, 19.0)), Pill::Gris).clicked() && v > -2 {
             set_int(setter, oct, v - 1);
         }
@@ -5215,7 +5501,7 @@ mod ui {
         en(ui, Rect::from_min_size(caja.min + vec2(5.0, 28.0), vec2(68.0, 68.0)), |ui| caja_biblioteca(ui, setter, hub, engine::MotorSel::Organ, &p.organ_sf2, 66.0, Some("B3"), 24.0));
         // RACK FX: abre en la pantalla grande el rack del órgano en modo LIBRARY (aging, preamp, Leslie, resorte).
         let fx_abierto = foco_crudo(ui.ctx()) == 6;
-        tip(ui, "RACK FX: abre el rack de efectos del órgano para las bibliotecas (LIBRARY): aging, preamp con expresión, Leslie y resorte. Cada biblioteca recuerda el suyo.");
+        tip(ui, tr!("RACK FX: abre el rack de efectos del órgano para las bibliotecas (LIBRARY): aging, preamp con expresión, Leslie y resorte. Cada biblioteca recuerda el suyo.", "RACK FX: opens the organ effects rack for libraries (LIBRARY): aging, preamp with expression, Leslie and spring. Each library remembers its own."));
         if pill(ui, Rect::from_min_size(caja.min + vec2(8.0, 94.0), vec2(26.0, 14.0)), if fx_abierto { Pill::Crema } else { Pill::Gris }).clicked() {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), if fx_abierto { -1_i32 } else { 6 }));
         }
@@ -5233,7 +5519,7 @@ mod ui {
             }
         }
         let i = tipos.iter().position(|(v, _)| *v == p.rotary.value()).unwrap_or(0);
-        tip(ui, "SELECT: pasa al siguiente modo del Leslie (apagado, parado, lento, rápido).");
+        tip(ui, tr!("SELECT: pasa al siguiente modo del Leslie (apagado, parado, lento, rápido).", "SELECT: moves to the next Leslie mode (off, stopped, slow, fast)."));
         if pill(ui, Rect::from_min_size(pos2(caja.center().x - 23.0, caja.top() + 91.0), vec2(46.0, 18.0)), Pill::Negro).clicked() {
             set_enum(setter, &p.rotary, tipos[(i + 1) % tipos.len()].0);
         }
@@ -5277,10 +5563,10 @@ mod ui {
             led_color(ui, pos2(cx, y + 6.0), color);
             let reg: String = val.iter().enumerate().map(|(k, v)| if k == 2 || k == 6 { format!(" {}", *v as u8) } else { format!("{}", *v as u8) }).collect();
             if slot.is_some() {
-                tip(ui, &format!("{}: clic carga tu registración ({reg}). Mantené apretado para grabarla: su LED se pone azul y el resto titila en rojo; mové las barras y apretá STORE (el botón rojo del medio). Clic de nuevo en este botón cancela.", nombre.to_uppercase()));
+                tip(ui, &trf!("{}: clic carga tu registración ({reg}). Mantené apretado para grabarla: su LED se pone azul y el resto titila en rojo; mové las barras y apretá STORE (el botón rojo del medio). Clic de nuevo en este botón cancela.", "{}: click loads your registration ({reg}). Hold to record it: its LED turns blue and the rest blink red; move the drawbars and press STORE (the red button in the middle). Click this button again to cancel.", nombre.to_uppercase()));
             } else {
-                let extra = if EXTRAS_PRESETS[i].is_some() { " También ajusta percusión y vibrato (Jimmy: percusión 3.ª suave y rápida y vibrato C3)." } else { "" };
-                tip(ui, &format!("PRESET {nombre}: carga la registración de barras {reg}. Son registraciones clásicas, no la tabla de fábrica de ningún modelo.{extra}"));
+                let extra = if EXTRAS_PRESETS[i].is_some() { tr!(" También ajusta percusión y vibrato (Jimmy: percusión 3.ª suave y rápida y vibrato C3).", " Also sets percussion and vibrato (Jimmy: soft fast 3rd percussion and vibrato C3).") } else { "" };
+                tip(ui, &trf!("PRESET {nombre}: carga la registración de barras {reg}. Son registraciones clásicas, no la tabla de fábrica de ningún modelo.{extra}", "PRESET {nombre}: loads the drawbar registration {reg}. These are classic registrations, not the factory chart of any model.{extra}"));
             }
             let r = pill(ui, Rect::from_center_size(pos2(cx, y + 21.0), vec2(34.0, 17.0)), if slot.is_some() { Pill::Crema } else { Pill::Gris });
             if let Some(k) = slot {
@@ -5340,7 +5626,7 @@ mod ui {
         separador_v(ui, vx - 4.0, c.top() + 22.0, c.top() + 86.0);
         rotulo(ui, pos2(vx + 66.0, c.top() + 23.0), Align2::CENTER_CENTER, "VIBRATO / CHORUS", 11.0, SERIGRAFIA);
         led(ui, pos2(vx + 12.0, c.top() + 35.0), p.vib_on.value(), true);
-        tip(ui, "VIBRATO ON: enciende el vibrato o chorus del órgano (scanner).");
+        tip(ui, tr!("VIBRATO ON: enciende el vibrato o chorus del órgano (scanner).", "VIBRATO ON: turns on the organ vibrato or chorus (scanner)."));
         if pill(ui, Rect::from_min_size(pos2(vx + 1.0, c.top() + 42.0), vec2(22.0, 42.0)), Pill::Negro).clicked() {
             set_bool(setter, &p.vib_on, !p.vib_on.value());
         }
@@ -5354,7 +5640,7 @@ mod ui {
             flecha(ui, pos2(vx + 70.0, y), false, modo == vl);
             flecha(ui, pos2(vx + 82.0, y), true, modo == vr);
             let fila = Rect::from_min_max(pos2(vx + 28.0, y - 7.5), pos2(vx + 118.0, y + 7.5));
-            let r = ui.interact(fila, egui::Id::new(("vib-fila", i)), Sense::click()).on_hover_text("V1–V3: vibrato de profundidad creciente. C1–C3: chorus (vibrato mezclado con el sonido directo).");
+            let r = ui.interact(fila, egui::Id::new(("vib-fila", i)), Sense::click()).ayuda(tr!("V1–V3: vibrato de profundidad creciente. C1–C3: chorus (vibrato mezclado con el sonido directo).", "V1–V3: vibrato of increasing depth. C1–C3: chorus (vibrato mixed with the direct sound)."));
             if r.clicked() {
                 let izq = r.interact_pointer_pos().is_some_and(|q| q.x < vx + 76.0);
                 set_enum(setter, &p.vib_mode, if izq { vl } else { vr });
@@ -5366,10 +5652,10 @@ mod ui {
         separador_v(ui, px - 4.0, c.top() + 22.0, c.top() + 86.0);
         rotulo(ui, pos2(px + 90.0, c.top() + 23.0), Align2::CENTER_CENTER, "PERCUSSION", 11.0, SERIGRAFIA);
         let botones: [(&BoolParam, &str, Pill, &str); 4] = [
-            (&p.perc_soft, "SOFT", Pill::Negro, "SOFT: percusión suave (más baja)."),
-            (&p.perc_fast, "FAST", Pill::Negro, "FAST: percusión rápida (decae antes)."),
-            (&p.perc_third, "THIRD", Pill::Negro, "THIRD: la percusión suena en la 3.ª armónica; apagado, en la 2.ª."),
-            (&p.perc_on, "ON", Pill::Crema, "ON: enciende la percusión (el golpe de la armónica al tocar)."),
+            (&p.perc_soft, "SOFT", Pill::Negro, tr!("SOFT: percusión suave (más baja).", "SOFT: soft percussion (quieter).")),
+            (&p.perc_fast, "FAST", Pill::Negro, tr!("FAST: percusión rápida (decae antes).", "FAST: fast percussion (decays sooner).")),
+            (&p.perc_third, "THIRD", Pill::Negro, tr!("THIRD: la percusión suena en la 3.ª armónica; apagado, en la 2.ª.", "THIRD: percussion sounds on the 3rd harmonic; off, on the 2nd.")),
+            (&p.perc_on, "ON", Pill::Crema, tr!("ON: enciende la percusión (el golpe de la armónica al tocar).", "ON: turns on percussion (the harmonic attack when playing).")),
         ];
         for (i, (param, nombre, estilo, ayuda)) in botones.into_iter().enumerate() {
             let x = px + 4.0 + i as f32 * 46.0;
@@ -5443,7 +5729,7 @@ mod ui {
         let grabando: i32 = ctx.data(|d| d.get_temp(id_grab)).unwrap_or(-1);
         led(ui, pos2(c.left() + 17.0, fila_y), enfocado || grabando >= 0, true);
         rotulo(ui, pos2(c.left() + 25.0, fila_y), Align2::LEFT_CENTER, "STORE", 10.5, SERIGRAFIA);
-        tip(ui, "STORE MANTENIDO: abre los bancos USER para guardar o cargar. Clic corto: guarda el sonido actual como preset propio. Escribí el nombre en el LCD y tocá SAVE (o STORE otra vez). Si estás grabando un USER (mantené apretado uno de sus botones en el órgano, el Piano o el Sample Synth), guarda ahí lo de ese panel.");
+        tip(ui, tr!("STORE MANTENIDO: abre los bancos USER para guardar o cargar. Clic corto: guarda el sonido actual como preset propio. Escribí el nombre en el LCD y tocá SAVE (o STORE otra vez). Si estás grabando un USER (mantené apretado uno de sus botones en el órgano, el Piano o el Sample Synth), guarda ahí lo de ese panel.", "STORE HELD: opens the USER banks to save or load. Short click: saves the current sound as your own preset. Type the name on the LCD and press SAVE (or STORE again). If you are recording a USER (hold one of its buttons on the organ, Piano or Sample Synth), it saves that panel there."));
         let store = pill(ui, Rect::from_min_size(pos2(c.left() + 12.0, fila_y + 8.0), vec2(50.0, 24.0)), Pill::Rojo);
         if store_corto(ctx, &store) {
             if grabando >= 0 {
@@ -5467,7 +5753,7 @@ mod ui {
         }
         led(ui, pos2(c.left() + 85.0, fila_y), enfocado, true);
         rotulo(ui, pos2(c.left() + 93.0, fila_y), Align2::LEFT_CENTER, "LOAD", 10.5, SERIGRAFIA);
-        tip(ui, "LOAD: muestra en el LCD tus presets guardados; tocá uno para cargarlo.");
+        tip(ui, tr!("LOAD: muestra en el LCD tus presets guardados; tocá uno para cargarlo.", "LOAD: shows your saved presets on the LCD; click one to load it."));
         if pill(ui, Rect::from_min_size(pos2(c.left() + 80.0, fila_y + 8.0), vec2(50.0, 24.0)), Pill::Negro).clicked() {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), if enfocado { -1_i32 } else { 3_i32 }));
             fijar_expandido(ctx, !enfocado);
@@ -5476,13 +5762,13 @@ mod ui {
         let i = items.iter().position(|(v, _)| *v == p.kb_split.value()).unwrap_or(0);
         led(ui, pos2(c.left() + 153.0, fila_y), opcion_split::habilitado() && p.kb_split.value() != SplitChoice::Off, true);
         rotulo(ui, pos2(c.left() + 161.0, fila_y), Align2::LEFT_CENTER, &if i == 0 { "KBD SPLIT".to_string() } else { format!("SPLIT {}", items[i].1) }, 10.5, SERIGRAFIA);
-        tip(ui, "KBD SPLIT: parte el teclado en dos zonas (LO a la izquierda, UP a la derecha) en el punto elegido: C3, F3, C4, F4, C5, F5 u OFF.");
+        tip(ui, tr!("KBD SPLIT: parte el teclado en dos zonas (LO a la izquierda, UP a la derecha) en el punto elegido: C3, F3, C4, F4, C5, F5 u OFF.", "KBD SPLIT: splits the keyboard into two zones (LO left, UP right) at the chosen point: C3, F3, C4, F4, C5, F5 or OFF."));
         if pill(ui, Rect::from_min_size(pos2(c.left() + 148.0, fila_y + 8.0), vec2(50.0, 24.0)), Pill::Negro).clicked() {
             pulsar_split(ctx, setter, p, items[(i + 1) % items.len()].0);
         }
 
         // VELOCITY: sensibilidad de las teclas (en el Nord, ahí va el knob LIST / VALUE).
-        tip(ui, "VELOCITY: sensibilidad de las teclas. 5 = tal cual toca tu teclado; hacia 0 todas las notas salen con casi la misma fuerza; hacia 10 hace falta tocar más fuerte para llegar a lo fuerte (más contraste).");
+        tip(ui, tr!("VELOCITY: sensibilidad de las teclas. 5 = tal cual toca tu teclado; hacia 0 todas las notas salen con casi la misma fuerza; hacia 10 hace falta tocar más fuerte para llegar a lo fuerte (más contraste).", "VELOCITY: key sensitivity. 5 = exactly as your keyboard plays; towards 0 all notes come out with nearly the same strength; towards 10 you have to play harder to get loud (more contrast)."));
         knob_n(ui, setter, &p.vel_sens, "", pos2(c.right() - 21.0, c.top() + 46.0), 24.0, false, false);
 
         // LCD.
@@ -5505,7 +5791,7 @@ mod ui {
         for k in 0..4 {
             led(ui, pos2(cx(k) - 8.0, barra.top() + 17.0), activo == k as i32 + 1, true);
             rotulo(ui, pos2(cx(k) + 1.0, barra.top() + 17.0), Align2::LEFT_CENTER, &(k + 1).to_string(), 10.5, Color32::WHITE);
-            tip(ui, &format!("PROGRAMA {}: {}", k + 1, PROGRAM_NAMES[k]));
+            tip(ui, &trf!("PROGRAMA {}: {}", "PROGRAM {}: {}", k + 1, program_names()[k]));
             if pill(ui, Rect::from_center_size(pos2(cx(k), c.top() + 230.0), vec2(40.0, 22.0)), Pill::Negro).clicked() {
                 apply_program(setter, p, k + 1);
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("nordicoe-prog-activo"), k as i32 + 1));
@@ -5517,13 +5803,13 @@ mod ui {
         let y = c.top() + 270.0;
         led(ui, pos2(c.left() + 17.0, y), false, false);
         rotulo(ui, pos2(c.left() + 25.0, y), Align2::LEFT_CENTER, "INIT", 10.5, SERIGRAFIA);
-        tip(ui, "INIT: lleva todos los controles a sus valores de fábrica.");
+        tip(ui, tr!("INIT: lleva todos los controles a sus valores de fábrica.", "INIT: sets all controls to their factory values."));
         if pill(ui, Rect::from_min_size(pos2(c.left() + 12.0, y + 8.0), vec2(50.0, 24.0)), Pill::Negro).clicked() {
             inicializar_todo(setter, p);
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("nordicoe-prog-activo"), -1_i32));
         }
         // EXP: tecla roja que amplía (o cierra) la lista que muestra el LCD; sin lista, abre la de la última biblioteca usada.
-        tip(ui, "EXP: amplía el LCD con la lista de bibliotecas o de presets; otra vez la cierra.");
+        tip(ui, tr!("EXP: amplía el LCD con la lista de bibliotecas o de presets; otra vez la cierra.", "EXP: enlarges the LCD with the list of libraries or presets; again closes it."));
         if pill(ui, Rect::from_min_size(pos2(c.left() + 12.0, y + 38.0), vec2(50.0, 18.0)), Pill::Rojo).clicked() {
             if expandido(ctx) {
                 fijar_expandido(ctx, false);
@@ -5542,12 +5828,12 @@ mod ui {
         }
         rotulo(ui, pos2(c.left() + 37.0, y + 63.0), Align2::CENTER_CENTER, "EXP", 9.0, SERIGRAFIA);
         rotulo(ui, pos2(c.left() + 105.0, y - 2.0), Align2::CENTER_CENTER, "PAGE", 10.0, SERIGRAFIA);
-        tip(ui, "PAGE ◀: página anterior de USER (3 páginas de 3 sonidos en Piano y Sample Synth; el LED de cada módulo marca la página).");
+        tip(ui, tr!("PAGE ◀: página anterior de USER (3 páginas de 3 sonidos en Piano y Sample Synth; el LED de cada módulo marca la página).", "PAGE ◀: previous USER page (3 pages of 3 sounds on Piano and Sample Synth; each module's LED marks the page)."));
         let mut cambio: i32 = 0;
         if pill(ui, Rect::from_min_size(pos2(c.left() + 80.0, y + 6.0), vec2(22.0, 42.0)), Pill::Negro).clicked() {
             cambio = -1;
         }
-        tip(ui, "PAGE ▶: página siguiente de USER (3 páginas de 3 sonidos en Piano y Sample Synth; el LED de cada módulo marca la página).");
+        tip(ui, tr!("PAGE ▶: página siguiente de USER (3 páginas de 3 sonidos en Piano y Sample Synth; el LED de cada módulo marca la página).", "PAGE ▶: next USER page (3 pages of 3 sounds on Piano and Sample Synth; each module's LED marks the page)."));
         if pill(ui, Rect::from_min_size(pos2(c.left() + 108.0, y + 6.0), vec2(22.0, 42.0)), Pill::Negro).clicked() {
             cambio = 1;
         }
@@ -5567,13 +5853,13 @@ mod ui {
         let caja = Rect::from_min_size(pos2(c.left() + 146.0, y - 8.0), vec2(74.0, 56.0));
         ui.painter().rect_filled(caja, 6.0, Color32::from_rgb(240, 236, 230));
         rotulo(ui, pos2(caja.center().x, caja.top() + 9.0), Align2::CENTER_CENTER, "MENU", 10.5, TINTA_OSCURA);
-        tip(ui, "MENU: ajustes finos (tonewheel, Leslie, ecualizador y bibliotecas).");
+        tip(ui, tr!("MENU: ajustes finos (tonewheel, Leslie, ecualizador y bibliotecas).", "MENU: fine settings (tonewheel, Leslie, equalizer and libraries)."));
         if pill(ui, Rect::from_min_size(pos2(caja.left() + 12.0, caja.top() + 17.0), vec2(50.0, 22.0)), Pill::Blanco).clicked() {
             let id = egui::Id::new("nordicoe-menu");
             let abierto = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
             ctx.data_mut(|d| d.insert_temp(id, !abierto));
         }
-        rotulo(ui, pos2(caja.center().x, caja.bottom() - 8.0), Align2::CENTER_CENTER, "AJUSTES", 9.0, TINTA_OSCURA);
+        rotulo(ui, pos2(caja.center().x, caja.bottom() - 8.0), Align2::CENTER_CENTER, tr!("AJUSTES", "SETTINGS"), 9.0, TINTA_OSCURA);
     }
 
     // ───────────────────────── SAMPLE SYNTH ─────────────────────────
@@ -5610,22 +5896,22 @@ mod ui {
             let v = p.ss_dyn.value();
             led(ui, pos2(x1 - 6.0, c.top() + 168.0), v > 0, false);
             rotulo(ui, pos2(x1, c.top() + 168.0), Align2::LEFT_CENTER, &format!("DYN {}", if v == 0 { "OFF".to_string() } else { v.to_string() }), 9.5, SERIGRAFIA);
-            tip(ui, "DYNAMICS: respuesta a la fuerza de la biblioteca (apagado y 3 grados).");
+            tip(ui, tr!("DYNAMICS: respuesta a la fuerza de la biblioteca (apagado y 3 grados).", "DYNAMICS: response of the library to playing strength (off and 3 grades)."));
             if pill(ui, Rect::from_min_size(pos2(x1 - 14.0, c.top() + 176.0), vec2(40.0, 20.0)), Pill::Gris).clicked() {
                 set_int(setter, &p.ss_dyn, (v + 1) % 4);
             }
             led_color(ui, pos2(x2 - 2.0, c.top() + 168.0), if p.ss_fvel.value() { 3 } else { 4 });
             rotulo(ui, pos2(x2 + 5.0, c.top() + 168.0), Align2::LEFT_CENTER, "FILTER", 9.5, SERIGRAFIA);
-            tip(ui, "FILTER VEL: la fuerza también abre o cierra el brillo de la biblioteca.");
+            tip(ui, tr!("FILTER VEL: la fuerza también abre o cierra el brillo de la biblioteca.", "FILTER VEL: strength also opens or closes the library's brightness."));
             if pill(ui, Rect::from_min_size(pos2(x2 - 8.0, c.top() + 176.0), vec2(40.0, 20.0)), Pill::Gris).clicked() {
                 set_bool(setter, &p.ss_fvel, !p.ss_fvel.value());
             }
             led_color(ui, pos2(x1 - 6.0, c.top() + 212.0), if p.ss_skip.value() { 3 } else { 4 });
-            rotulo(ui, pos2(x1, c.top() + 212.0), Align2::LEFT_CENTER, "SIN ATAQUE", 9.5, SERIGRAFIA);
+            rotulo(ui, pos2(x1, c.top() + 212.0), Align2::LEFT_CENTER, tr!("SIN ATAQUE", "NO ATTACK"), 9.5, SERIGRAFIA);
             // Se toca el propio rótulo: debajo está EDIT y no entra otro botón.
             let fila = Rect::from_min_size(pos2(x1 - 12.0, c.top() + 205.0), vec2(68.0, 14.0));
             let toque = ui.interact(fila, egui::Id::new("ss-sin-ataque"), Sense::click());
-            if toque.on_hover_text("SIN ATAQUE: cada nota arranca pasado el ataque, como un colchón. No disponible en esta versión.").clicked() {
+            if toque.ayuda(tr!("SIN ATAQUE: cada nota arranca pasado el ataque, como un colchón. No disponible en esta versión.", "NO ATTACK: each note starts past its attack, like a pad. Not available in this version.")).clicked() {
                 set_bool(setter, &p.ss_skip, !p.ss_skip.value());
             }
         } else if p.strings_sel.value() == StringsChoice::Synth {
@@ -5641,10 +5927,10 @@ mod ui {
         }
         // EDIT: abre el editor de sonido en el LCD (síntesis propia o ajustes de la biblioteca).
         let editando = foco_crudo(ui.ctx()) == 4;
-        tip(ui, "EDIT: el LCD pasa a ser el editor de sonido (oscilador, filtro, envolvente, vibrato, efectos). En la última página se guarda con nombre y categoría.");
+        tip(ui, tr!("EDIT: el LCD pasa a ser el editor de sonido (oscilador, filtro, envolvente, vibrato, efectos). En la última página se guarda con nombre y categoría.", "EDIT: the LCD becomes the sound editor (oscillator, filter, envelope, vibrato, effects). The last page saves with name and category."));
         let r_edit = pill(ui, Rect::from_min_size(pos2(c.left() + 101.0, c.top() + 236.0), vec2(22.0, 16.0)), if editando { Pill::Crema } else { Pill::Gris });
         rotulo(ui, pos2(c.left() + 126.0, c.top() + 244.0), Align2::LEFT_CENTER, "EDIT", 9.5, SERIGRAFIA);
-        let (sonido, banco) = perilla_select(ui, engine::MotorSel::Sample, pos2(c.left() + 87.0, c.top() + 244.0), 22.0, "SAMPLE SELECT: girar pasa de sonido; clic pasa de banco (clic derecho: el anterior). Sin biblioteca recorre ENSEMBLE → SYNTH → CHOIR → ORCHESTRA.");
+        let (sonido, banco) = perilla_select(ui, engine::MotorSel::Sample, pos2(c.left() + 87.0, c.top() + 244.0), 22.0, tr!("SAMPLE SELECT: girar pasa de sonido; clic pasa de banco (clic derecho: el anterior). Sin biblioteca recorre ENSEMBLE → SYNTH → CHOIR → ORCHESTRA.", "SAMPLE SELECT: turning changes sound; click changes bank (right click: previous). With no library it goes through ENSEMBLE → SYNTH → CHOIR → ORCHESTRA."));
         if !p.sample_sf2.value() {
             if sonido + banco != 0 {
                 let i = tipos.iter().position(|(v, _)| *v == p.strings_sel.value()).unwrap_or(0) as i32;
@@ -5657,7 +5943,6 @@ mod ui {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), if editando { -1_i32 } else { 4 }));
         }
         user_panel(ui, setter, p, hub, PanelUser::Sample, c.left() + 76.0, c.top() + 262.0);
-        cartel_sonido(ui, engine::MotorSel::Sample, pos2(c.center().x, c.top() + 190.0), c.width() - 6.0);
     }
 
     // ───────────────────────── EFFECTS ─────────────────────────
@@ -5710,13 +5995,13 @@ mod ui {
                 } else if capa == 0 {
                     nombre_motor(p, m).to_string()
                 } else {
-                    "VACÍA".to_string()
+                    tr!("VACÍA", "EMPTY").to_string()
                 };
                 knob_n(ui, setter, nivel_de_capa(p, m, capa), &nombre, centro(capa), 30.0, false, true);
                 // LED de la capa elegida: ahí cae lo que se elija en la lista o con las flechas.
                 led(ui, pos2(centro(capa).x - 30.0, centro(capa).y - 24.0), sel == capa, false);
                 let etiqueta = Rect::from_center_size(pos2(centro(capa).x, centro(capa).y + 30.0), vec2(mix.width() / 4.0 - 12.0, 14.0));
-                tip(ui, "Clic en el nombre: elige esta capa; lo que elijas en la lista del LCD (o con las flechas del teclado) cae acá. Clic derecho en B o C la vacía.");
+                tip(ui, tr!("Clic en el nombre: elige esta capa; lo que elijas en la lista del LCD (o con las flechas del teclado) cae acá. Clic derecho en B o C la vacía.", "Click the name: selects this layer; what you choose in the LCD list (or with the keyboard arrows) lands here. Right click on B or C empties it."));
                 if ui.interact(etiqueta, egui::Id::new(("nordicoe-mix-etq", capa)), Sense::click()).clicked() {
                     fijar_capa_sel(&ctx, capa);
                 }
@@ -5727,7 +6012,7 @@ mod ui {
                         ui.painter().rect_filled(zona, 6.0, Color32::from_rgba_unmultiplied(255, 196, 64, 40));
                     }
                     ui.painter().rect_stroke(zona, 6.0, Stroke::new(if encima { 3.0_f32 } else { 1.2_f32 }, if encima { Color32::from_rgb(255, 196, 64) } else { Color32::from_rgba_unmultiplied(255, 196, 64, 110) }), egui::StrokeKind::Inside);
-                    ui.painter().text(zona.center_top() + vec2(0.0, 5.0), Align2::CENTER_CENTER, if encima { "SOLTAR" } else { ["A", "B", "C"][capa] }, skin::f_cond(10.0), Color32::from_rgb(255, 196, 64));
+                    ui.painter().text(zona.center_top() + vec2(0.0, 5.0), Align2::CENTER_CENTER, if encima { tr!("SOLTAR", "DROP") } else { ["A", "B", "C"][capa] }, skin::f_cond(10.0), Color32::from_rgb(255, 196, 64));
                 }
                 // Soltar un sonido sobre el pote lo carga en esa capa.
                 if let Some(a) = &arrastre {
@@ -5752,7 +6037,7 @@ mod ui {
             }
         }
         // MIX: recorre normal → capas del Piano → capas del Sample → normal.
-        tip(ui, "MIX: el MIXER pasa a las capas A/B/C del Piano, después a las del Sample y vuelve al normal. También pasa solo cuando arrastrás un sonido del LCD: soltalo sobre un pote para cargarlo en esa capa (A es la del panel). Clic derecho en B o C la vacía.");
+        tip(ui, tr!("MIX: el MIXER pasa a las capas A/B/C del Piano, después a las del Sample y vuelve al normal. También pasa solo cuando arrastrás un sonido del LCD: soltalo sobre un pote para cargarlo en esa capa (A es la del panel). Clic derecho en B o C la vacía.", "MIX: the MIXER goes to the Piano A/B/C layers, then to the Sample ones and back to normal. It also happens when you drag a sound from the LCD: drop it on a knob to load it into that layer (A is the panel's). Right click on B or C empties it."));
         let boton = pill(ui, Rect::from_center_size(pos2(mix.right() - 24.0, mix.top() + 10.0), vec2(30.0, 13.0)), if vista == 0 { Pill::Gris } else { Pill::Crema });
         rotulo(ui, pos2(mix.right() - 24.0, mix.top() + 10.0), Align2::CENTER_CENTER, "MIX", 9.0, if vista == 0 { SERIGRAFIA } else { TINTA_OSCURA });
         if boton.clicked() {
@@ -5783,12 +6068,12 @@ mod ui {
             let r = Rect::from_min_size(pos + vec2(14.0, 10.0), vec2(176.0, 30.0));
             capa.rect_filled(r, 5.0, Color32::from_rgba_unmultiplied(0, 0, 0, 220));
             capa.rect_stroke(r, 5.0, Stroke::new(1.5_f32, color), egui::StrokeKind::Inside);
-            capa.text(r.left_top() + vec2(8.0, 4.0), Align2::LEFT_TOP, "TRASLADANDO ▸ soltalo en un pote", skin::f_cond(9.5), color);
+            capa.text(r.left_top() + vec2(8.0, 4.0), Align2::LEFT_TOP, tr!("TRASLADANDO ▸ soltalo en un pote", "DRAGGING ▸ drop it on a knob"), skin::f_cond(9.5), color);
             capa.text(r.left_top() + vec2(8.0, 16.0), Align2::LEFT_TOP, a.nombre.chars().take(28).collect::<String>(), skin::f_cond(11.5), CREMA);
             ctx.request_repaint();
         }
         // ── Cuarta perilla del MIXER: AUTO GAIN (iguala el volumen entre sonidos). ──
-        tip(ui, "AUTO GAIN: iguala el volumen entre sonidos. A la izquierda está apagado; al subirla, el instrumento lleva con calma lo que toca hacia ese nivel (sube lo flojo y baja lo fuerte, hasta ±18 dB). Mientras no tocás nada la ganancia se queda quieta. Arriba se ve cuánto está aplicando.");
+        tip(ui, tr!("AUTO GAIN: iguala el volumen entre sonidos. A la izquierda está apagado; al subirla, el instrumento lleva con calma lo que toca hacia ese nivel (sube lo flojo y baja lo fuerte, hasta ±18 dB). Mientras no tocás nada la ganancia se queda quieta. Arriba se ve cuánto está aplicando.", "AUTO GAIN: evens out volume between sounds. Off at the left; raising it, the instrument gently brings what it plays towards that level (lifts quiet, lowers loud, up to ±18 dB). While you are not playing the gain stays still. Above you see how much is applied."));
         knob_n(ui, setter, &p.auto_gain, "AUTO GAIN", centro(3), 30.0, false, true);
         let ag = keys.auto_gain_cdb.load(Ordering::Relaxed) as f32 / 100.0;
         let ag_txt = if p.auto_gain.value() <= 0.001 { "OFF".to_string() } else { format!("{ag:+.1} dB") };
@@ -5806,7 +6091,7 @@ mod ui {
         let r = col(0);
         caja_negra(ui, r, "EFFECT 1", false);
         knob_n(ui, setter, &p.fx1_rate, "", pos2(r.center().x, r.top() + 46.0), 30.0, false, true);
-        tip(ui, "SPEED de EFFECT 1: velocidad del autopan, del trémolo o del wah; en RM, la frecuencia de la portadora.");
+        tip(ui, tr!("SPEED de EFFECT 1: velocidad del autopan, del trémolo o del wah; en RM, la frecuencia de la portadora.", "EFFECT 1 SPEED: speed of the autopan, tremolo or wah; in RM, the carrier frequency."));
         selector_tipo(ui, setter, &p.fx1_kind, r.center().x, r.top() + 86.0, [(0, "PAN1", 1, "PAN2"), (3, "TREM2", 4, "WAH"), (2, "TREM1", 5, "RM")]);
         if fila_led(ui, r.left() + 8.0, r.top() + 154.0, r.width() - 8.0, p.fx1_ctrl.value(), false, "CTRLPED").clicked() {
             set_bool(setter, &p.fx1_ctrl, !p.fx1_ctrl.value());
@@ -5817,9 +6102,9 @@ mod ui {
         let r = col(1);
         caja_negra(ui, r, "EFFECT 2", false);
         knob_n(ui, setter, &p.fx2_rate, "", pos2(r.center().x, r.top() + 46.0), 30.0, false, true);
-        tip(ui, "SPEED de EFFECT 2: velocidad del flanger, el faser, el coro o el vibe.");
+        tip(ui, tr!("SPEED de EFFECT 2: velocidad del flanger, el faser, el coro o el vibe.", "EFFECT 2 SPEED: speed of the flanger, phaser, chorus or vibe."));
         selector_tipo(ui, setter, &p.fx2_kind, r.center().x, r.top() + 86.0, [(0, "FLANG", 3, "CHOR1"), (2, "PHAS2", 4, "CHOR2"), (1, "PHAS1", 5, "VIBE")]);
-        tip(ui, "DEEP: el efecto actúa con más profundidad (más realimentación en flanger y faser, más barrido en coro y vibe).");
+        tip(ui, tr!("DEEP: el efecto actúa con más profundidad (más realimentación en flanger y faser, más barrido en coro y vibe).", "DEEP: the effect acts deeper (more feedback on flanger and phaser, more sweep on chorus and vibe)."));
         if fila_led(ui, r.left() + 8.0, r.top() + 154.0, r.width() - 8.0, p.fx2_deep.value(), false, "DEEP").clicked() {
             set_bool(setter, &p.fx2_deep, !p.fx2_deep.value());
         }
@@ -5829,15 +6114,15 @@ mod ui {
         let r = col(2);
         caja_negra(ui, r, "SPKR / COMP", false);
         knob_n(ui, setter, &p.drv_drive, "", pos2(r.center().x, r.top() + 46.0), 30.0, false, true);
-        tip(ui, "DRIVE / COMP: cuánto se empuja el ampli (y, con COMP encendido, cuánto comprime). TONE y LEVEL del ampli están en el MENU.");
+        tip(ui, tr!("DRIVE / COMP: cuánto se empuja el ampli (y, con COMP encendido, cuánto comprime). TONE y LEVEL del ampli están en el MENU.", "DRIVE / COMP: how hard the amp is pushed (and, with COMP on, how much it compresses). The amp TONE and LEVEL are in the MENU."));
         led(ui, pos2(r.left() + 9.0, r.top() + 80.0), p.drv_on.value(), true);
         rotulo(ui, pos2(r.center().x + 3.0, r.top() + 80.0), Align2::CENTER_CENTER, "DRIVE/COMP", 8.5, SERIGRAFIA);
         for (i, (k, t)) in [(0, "TWIN"), (1, "JC"), (2, "SMALL")].into_iter().enumerate() {
             let y = r.top() + 96.0 + i as f32 * 15.0;
             tip(ui, match k {
-                0 => "TWIN: ampli de válvulas limpio, grande y con cuerpo.",
-                1 => "JC: ampli de transistores limpio y brillante (el del chorus de los 80).",
-                _ => "SMALL: ampli chico, más cerrado y con medios.",
+                0 => tr!("TWIN: ampli de válvulas limpio, grande y con cuerpo.", "TWIN: clean, big, full-bodied tube amp."),
+                1 => tr!("JC: ampli de transistores limpio y brillante (el del chorus de los 80).", "JC: clean, bright solid-state amp (the 80s chorus one)."),
+                _ => tr!("SMALL: ampli chico, más cerrado y con medios.", "SMALL: small amp, more closed and with mids."),
             });
             if fila_led(ui, r.left() + 3.0, y, 38.0, p.amp_kind.value() == k, false, t).clicked() {
                 set_int(setter, &p.amp_kind, k);
@@ -5845,7 +6130,7 @@ mod ui {
         }
         // ROTARY: el Leslie del módulo Hammond (el mismo, con su velocidad de la caja ROTARY de la izquierda) sobre las fuentes P / S de esta columna.
         let chip = Rect::from_center_size(pos2(r.right() - 15.5, r.top() + 98.0), vec2(28.0, 12.0));
-        if chip_toggle(ui, chip, "ROTARY", p.amp_rot.value(), "ROTARY: usa el Leslie del órgano (el mismo, con su velocidad: caja ROTARY de la izquierda y rueda de modulación) también sobre el piano y/o el sample, según los O / P / S de esta columna (el órgano ya lo tiene en su módulo). Con ROTARY encendido la columna no usa el ampli TWIN / JC / SMALL.") {
+        if chip_toggle(ui, chip, "ROTARY", p.amp_rot.value(), tr!("ROTARY: usa el Leslie del órgano (el mismo, con su velocidad: caja ROTARY de la izquierda y rueda de modulación) también sobre el piano y/o el sample, según los O / P / S de esta columna (el órgano ya lo tiene en su módulo). Con ROTARY encendido la columna no usa el ampli TWIN / JC / SMALL.", "ROTARY: uses the organ Leslie (the same one, with its speed: ROTARY box on the left and mod wheel) also on the piano and/or sample, according to the O / P / S of this column (the organ already has it in its module). With ROTARY on, the column does not use the TWIN / JC / SMALL amp.")) {
             let enc = !p.amp_rot.value();
             set_bool(setter, &p.amp_rot, enc);
             if enc && p.rotary.value() == RotaryChoice::Off {
@@ -5853,11 +6138,11 @@ mod ui {
             }
         }
         let chip = Rect::from_center_size(pos2(r.right() - 15.5, r.top() + 113.0), vec2(28.0, 12.0));
-        if chip_toggle(ui, chip, "COMP", p.amp_comp.value(), "COMP: compresor, que usa la misma perilla DRIVE / COMP para decidir cuánto comprime.") {
+        if chip_toggle(ui, chip, "COMP", p.amp_comp.value(), tr!("COMP: compresor, que usa la misma perilla DRIVE / COMP para decidir cuánto comprime.", "COMP: compressor, which uses the same DRIVE / COMP knob to decide how much to compress.")) {
             set_bool(setter, &p.amp_comp, !p.amp_comp.value());
         }
         let tipos = ["TWIN", "JC", "SMALL"];
-        tip(ui, &format!("Cambia de ampli: {}.", tipos.join(" → ")));
+        tip(ui, &trf!("Cambia de ampli: {}.", "Changes amp: {}.", tipos.join(" → ")));
         if pill(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 150.0), vec2(40.0, 16.0)), Pill::Negro).clicked() {
             set_int(setter, &p.amp_kind, (p.amp_kind.value() + 1) % 3);
         }
@@ -5873,7 +6158,7 @@ mod ui {
         let fb = p.delay_feedback.value();
         let nivel_fb = niveles.iter().enumerate().min_by(|a, b| (a.1 - fb).abs().total_cmp(&(b.1 - fb).abs())).map(|(i, _)| i).unwrap_or(0);
         rotulo(ui, pos2(r.center().x, r.top() + 84.0), Align2::CENTER_CENTER, "FEEDBACK", 8.5, SERIGRAFIA);
-        tip(ui, "FEEDBACK: cuántas veces se repite el eco. Cada toque pasa al siguiente de 3 niveles (1, 2, 3).");
+        tip(ui, tr!("FEEDBACK: cuántas veces se repite el eco. Cada toque pasa al siguiente de 3 niveles (1, 2, 3).", "FEEDBACK: how many times the echo repeats. Each press moves to the next of 3 levels (1, 2, 3)."));
         if pill(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 97.0), vec2(48.0, 15.0)), Pill::Negro).clicked() {
             set_f(setter, &p.delay_feedback, niveles[(nivel_fb + 1) % 3]);
         }
@@ -5887,7 +6172,7 @@ mod ui {
         let tiempo = p.delay_time.value().max(0.05) as f64;
         led(ui, pos2(r.left() + 9.0, r.top() + 124.0), (ahora % tiempo) < 0.09, false);
         rotulo(ui, pos2(r.center().x + 6.0, r.top() + 124.0), Align2::CENTER_CENTER, "TEMPO TAP", 8.5, SERIGRAFIA);
-        tip(ui, "TEMPO TAP: tocá al ritmo que quieras (2 o más veces): el tiempo del eco se iguala al intervalo. El LED late con el tempo. El tiempo también se ajusta fino en el MENU.");
+        tip(ui, tr!("TEMPO TAP: tocá al ritmo que quieras (2 o más veces): el tiempo del eco se iguala al intervalo. El LED late con el tempo. El tiempo también se ajusta fino en el MENU.", "TEMPO TAP: tap the rhythm you want (2 or more times): the echo time matches the interval. The LED beats with the tempo. Time can also be fine adjusted in the MENU."));
         if pill(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 137.0), vec2(48.0, 15.0)), Pill::Negro).clicked() {
             let id = egui::Id::new("nordicoe-tap");
             let mut taps: Vec<f64> = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
@@ -5904,7 +6189,7 @@ mod ui {
             }
             ctx.data_mut(|d| d.insert_temp(id, taps));
         }
-        tip(ui, "PING PONG: cada repetición rebota entre el canal izquierdo y el derecho; apagado, el eco queda en el canal de origen.");
+        tip(ui, tr!("PING PONG: cada repetición rebota entre el canal izquierdo y el derecho; apagado, el eco queda en el canal de origen.", "PING PONG: each repeat bounces between left and right channels; off, the echo stays on its source channel."));
         if fila_led(ui, r.left() + 4.0, r.top() + 153.0, r.width() - 4.0, p.delay_pp.value(), false, "PING PONG").clicked() {
             set_bool(setter, &p.delay_pp, !p.delay_pp.value());
         }
@@ -5918,31 +6203,31 @@ mod ui {
         rotulo(ui, pos2(r.right() - 13.0, r.top() + 75.0), Align2::CENTER_CENTER, "WET", 8.5, SERIGRAFIA);
         for (i, (k, t)) in [(2, "HALL"), (1, "STAGE"), (0, "ROOM")].into_iter().enumerate() {
             tip(ui, match k {
-                2 => "HALL: sala de conciertos, cola larga.",
-                1 => "STAGE: escenario, cola media.",
-                _ => "ROOM: cuarto chico, cola corta.",
+                2 => tr!("HALL: sala de conciertos, cola larga.", "HALL: concert hall, long tail."),
+                1 => tr!("STAGE: escenario, cola media.", "STAGE: stage, medium tail."),
+                _ => tr!("ROOM: cuarto chico, cola corta.", "ROOM: small room, short tail."),
             });
             if fila_led(ui, r.left() + 8.0, r.top() + 93.0 + i as f32 * 15.0, r.width() - 8.0, p.rev_tipo.value() == k, false, t).clicked() {
                 set_int(setter, &p.rev_tipo, k);
             }
         }
-        tip(ui, "Cambia el tipo de reverb: HALL → STAGE → ROOM.");
+        tip(ui, tr!("Cambia el tipo de reverb: HALL → STAGE → ROOM.", "Changes the reverb type: HALL → STAGE → ROOM."));
         if pill(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 150.0), vec2(40.0, 16.0)), Pill::Gris).clicked() {
             let v = p.rev_tipo.value();
             set_int(setter, &p.rev_tipo, if v == 0 { 2 } else { v - 1 });
         }
-        tip(ui, "BRIGHT: la cola del reverb conserva más agudos.");
+        tip(ui, tr!("BRIGHT: la cola del reverb conserva más agudos.", "BRIGHT: the reverb tail keeps more treble."));
         if fila_led(ui, r.left() + 8.0, r.top() + 170.0, r.width() - 8.0, p.rev_bright.value(), false, "BRIGHT").clicked() {
             set_bool(setter, &p.rev_bright, !p.rev_bright.value());
         }
         led(ui, pos2(r.left() + 10.0, r.bottom() - 46.0), p.rev_on.value(), true);
         rotulo(ui, pos2(r.left() + 17.0, r.bottom() - 46.0), Align2::LEFT_CENTER, "ON", 8.5, SERIGRAFIA);
-        tip(ui, "ON / OFF del reverb.");
+        tip(ui, tr!("ON / OFF del reverb.", "Reverb ON / OFF."));
         if pill(ui, Rect::from_center_size(pos2(r.center().x, r.bottom() - 30.0), vec2(42.0, 20.0)), Pill::Gris).clicked() {
             set_bool(setter, &p.rev_on, !p.rev_on.value());
         }
         let panico = Rect::from_center_size(pos2(r.center().x, r.bottom() - 12.0), vec2(r.width() - 6.0, 14.0));
-        let resp = ui.interact(panico, egui::Id::new("nordicoe-panic"), Sense::click()).on_hover_text("PANIC: corta todas las notas colgadas y vacía las colas de los efectos.");
+        let resp = ui.interact(panico, egui::Id::new("nordicoe-panic"), Sense::click()).ayuda(tr!("PANIC: corta todas las notas colgadas y vacía las colas de los efectos.", "PANIC: stops all hanging notes and empties the effect tails."));
         rotulo(ui, panico.center(), Align2::CENTER_CENTER, "PANIC", 9.5, if resp.hovered() { Color32::WHITE } else { SERIGRAFIA });
         if resp.clicked() {
             keys.panic.store(true, Ordering::Relaxed);
@@ -5957,7 +6242,7 @@ mod ui {
             for (lado, (k, t)) in [(a, ta), (b, tb)].into_iter().enumerate() {
                 let izq = lado == 0;
                 let rect = if izq { Rect::from_min_max(pos2(cx - 35.0, y - 7.0), pos2(cx - 0.5, y + 7.0)) } else { Rect::from_min_max(pos2(cx + 0.5, y - 7.0), pos2(cx + 35.0, y + 7.0)) };
-                let resp = ui.interact(rect, egui::Id::new(("fxsel", kind.name(), k)), Sense::click()).on_hover_text(info_fila(t));
+                let resp = ui.interact(rect, egui::Id::new(("fxsel", kind.name(), k)), Sense::click()).ayuda(info_fila(t));
                 let sel = v == k;
                 flecha(ui, pos2(cx + if izq { -4.0 } else { 4.0 }, y), !izq, sel);
                 let col = if sel { SERIGRAFIA } else { Color32::from_rgb(176, 176, 170) };
@@ -5968,7 +6253,7 @@ mod ui {
             }
         }
         // El botón de abajo recorre los seis.
-        tip(ui, "Pasa al siguiente efecto de la lista.");
+        tip(ui, tr!("Pasa al siguiente efecto de la lista.", "Moves to the next effect in the list."));
         if pill(ui, Rect::from_center_size(pos2(cx, y0 + 46.0), vec2(40.0, 16.0)), Pill::Negro).clicked() {
             set_int(setter, kind, (v + 1) % 6);
         }
@@ -5976,7 +6261,7 @@ mod ui {
 
     /// Chip de texto con LED (los rótulos ROTARY y COMP de SPKR / COMP). Devuelve `true` si se tocó.
     fn chip_toggle(ui: &mut egui::Ui, r: Rect, texto: &str, on: bool, ayuda: &str) -> bool {
-        let resp = ui.interact(r, egui::Id::new(("chip", texto)), Sense::click()).on_hover_text(ayuda);
+        let resp = ui.interact(r, egui::Id::new(("chip", texto)), Sense::click()).ayuda(ayuda);
         ui.painter().rect_filled(r, 6.0, if on { Color32::from_rgb(56, 18, 20) } else { Color32::from_rgb(30, 30, 33) });
         ui.painter().rect_stroke(r, 6.0, Stroke::new(1.0_f32, if on { Color32::from_rgb(255, 64, 44) } else { Color32::from_rgb(70, 70, 74) }), egui::StrokeKind::Inside);
         ui.painter().text(r.center(), Align2::CENTER_CENTER, texto, skin::f_cond(8.0), if on { SERIGRAFIA } else { Color32::from_rgb(176, 176, 170) });
@@ -5993,7 +6278,7 @@ mod ui {
                 let x = r.left() + 11.0 + i as f32 * 22.0;
                 let y = r.bottom() - 58.0;
                 let rect = Rect::from_min_max(pos2(x - 6.0, y - 7.0), pos2(x + 15.0, y + 7.0));
-                let resp = ui.interact(rect, egui::Id::new(("ops", src.name(), i)), Sense::click()).on_hover_text("O = órgano, P = piano, S = sample: el efecto actúa solo sobre las fuentes encendidas. Con el efecto apagado los LED no se encienden.");
+                let resp = ui.interact(rect, egui::Id::new(("ops", src.name(), i)), Sense::click()).ayuda(tr!("O = órgano, P = piano, S = sample: el efecto actúa solo sobre las fuentes encendidas. Con el efecto apagado los LED no se encienden.", "O = organ, P = piano, S = sample: the effect acts only on the sources that are on. With the effect off the LEDs do not light."));
                 led(ui, pos2(x, y), activo && v & bit != 0, false);
                 ui.painter().text(pos2(x + 6.0, y), Align2::LEFT_CENTER, letra, skin::f_cond(9.5), if v & bit != 0 { SERIGRAFIA } else { Color32::from_rgb(150, 150, 146) });
                 if resp.clicked() {
@@ -6004,12 +6289,12 @@ mod ui {
         }
         rotulo(ui, pos2(r.left() + 8.0, r.bottom() - 36.0), Align2::CENTER_CENTER, "ON", 8.5, SERIGRAFIA);
         rotulo(ui, pos2(r.left() + 8.0, r.bottom() - 26.0), Align2::CENTER_CENTER, "OFF", 8.5, SERIGRAFIA);
-        tip(ui, "ON / OFF de la columna.");
+        tip(ui, tr!("ON / OFF de la columna.", "Column ON / OFF."));
         if pill(ui, Rect::from_center_size(pos2(r.center().x + 8.0, r.bottom() - 30.0), vec2(40.0, 20.0)), Pill::Gris).clicked() {
             set_bool(setter, on, !on.value());
         }
         let etiqueta = Rect::from_center_size(pos2(r.center().x, r.bottom() - 12.0), vec2(r.width() - 6.0, 14.0));
-        let resp = ui.interact(etiqueta, egui::Id::new(("source", on.name())), Sense::click()).on_hover_text("SOURCE: recorre las fuentes del efecto: órgano → piano → sample → las tres.");
+        let resp = ui.interact(etiqueta, egui::Id::new(("source", on.name())), Sense::click()).ayuda(tr!("SOURCE: recorre las fuentes del efecto: órgano → piano → sample → las tres.", "SOURCE: goes through the effect sources: organ → piano → sample → all three."));
         rotulo(ui, etiqueta.center(), Align2::CENTER_CENTER, "SOURCE", 9.5, if resp.hovered() { Color32::WHITE } else { SERIGRAFIA });
         if resp.clicked() {
             if let Some(src) = src {
@@ -6071,10 +6356,10 @@ mod ui {
         }
         knob_n(ui, setter, &p.pn_touch, "TOUCH", pos2(x2, c.top() + 180.0), 28.0, false, false);
         let editando = foco_crudo(ui.ctx()) == 5;
-        tip(ui, "EDIT: el LCD pasa a ser el editor de sonido del piano (filtro, saturación, trémolo/autopan, coro, EQ). Sirve para Rhodes, Wurlitzer, pianos y cualquier biblioteca. La última página guarda con nombre y categoría.");
+        tip(ui, tr!("EDIT: el LCD pasa a ser el editor de sonido del piano (filtro, saturación, trémolo/autopan, coro, EQ). Sirve para Rhodes, Wurlitzer, pianos y cualquier biblioteca. La última página guarda con nombre y categoría.", "EDIT: the LCD becomes the piano sound editor (filter, saturation, tremolo/autopan, chorus, EQ). Works for Rhodes, Wurlitzer, pianos and any library. The last page saves with name and category."));
         let r_edit = pill(ui, Rect::from_min_size(pos2(c.left() + 101.0, c.top() + 224.0), vec2(22.0, 13.0)), if editando { Pill::Crema } else { Pill::Gris });
         rotulo(ui, pos2(c.left() + 126.0, c.top() + 230.5), Align2::LEFT_CENTER, "EDIT", 9.5, SERIGRAFIA);
-        let (sonido, banco) = perilla_select(ui, engine::MotorSel::Piano, pos2(c.left() + 87.0, c.top() + 230.0), 22.0, "PIANO SELECT: girar pasa de sonido; clic pasa de banco (clic derecho: el anterior).");
+        let (sonido, banco) = perilla_select(ui, engine::MotorSel::Piano, pos2(c.left() + 87.0, c.top() + 230.0), 22.0, tr!("PIANO SELECT: girar pasa de sonido; clic pasa de banco (clic derecho: el anterior).", "PIANO SELECT: turning changes sound; click changes bank (right click: previous)."));
         if sonido != 0 || banco != 0 {
             pasar_sonido(ui.ctx(), hub, engine::MotorSel::Piano, sonido, banco);
         }
@@ -6082,7 +6367,6 @@ mod ui {
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), if editando { -1_i32 } else { 5 }));
         }
         user_panel(ui, setter, p, hub, PanelUser::Piano, c.left() + 6.0, c.top() + 272.0);
-        cartel_sonido(ui, engine::MotorSel::Piano, pos2(c.center().x, c.top() + 190.0), c.width() - 6.0);
     }
 
     // ───────────────────────── MENÚ (ajustes finos y bibliotecas) ─────────────────────────
@@ -6117,7 +6401,7 @@ mod ui {
                 if small_button_w(ui, if apr.encendido() { "LEARN: ON" } else { "LEARN: OFF" }, 90.0, apr.encendido()).clicked() {
                     apr.alternar();
                 }
-                if small_button_w(ui, "BORRAR TODO", 90.0, false).clicked() {
+                if small_button_w(ui, tr!("BORRAR TODO", "CLEAR ALL"), 90.0, false).clicked() {
                     apr.borrar_todo();
                 }
             });
@@ -6129,11 +6413,11 @@ mod ui {
                 ui.label(egui::RichText::new(l).font(skin::f_cond(11.0)).color(DIM));
             }
             ui.add_space(4.0);
-            sub_title(ui, "BIBLIOTECAS");
+            sub_title(ui, tr!("BIBLIOTECAS", "LIBRARIES"));
             let esc = hub.escaneo();
-            ui.label(egui::RichText::new(format!("{} bibliotecas · {} sin clasificar · {} fuera de alcance", esc.fichas.len(), esc.pendientes, esc.afuera)).font(skin::f_cond(12.0)).color(DIM));
-            ui.label(egui::RichText::new(format!("Carpeta de configuración: {}", hub.dir_config().display())).font(skin::f_cond(11.0)).color(DIM));
-            if small_button_w(ui, if hub.escaneando() { "ESCANEANDO…" } else { "ESCANEAR CARPETAS" }, 150.0, false).clicked() {
+            ui.label(egui::RichText::new(trf!("{} bibliotecas · {} sin clasificar · {} fuera de alcance", "{} libraries · {} unclassified · {} out of scope", esc.fichas.len(), esc.pendientes, esc.afuera)).font(skin::f_cond(12.0)).color(DIM));
+            ui.label(egui::RichText::new(trf!("Carpeta de configuración: {}", "Settings folder: {}", hub.dir_config().display())).font(skin::f_cond(11.0)).color(DIM));
+            if small_button_w(ui, if hub.escaneando() { "ESCANEANDO…" } else { tr!("ESCANEAR CARPETAS", "SCAN FOLDERS") }, 150.0, false).clicked() {
                 hub.escanear();
             }
         });

@@ -118,7 +118,7 @@ impl Aprendiz {
         let v = !self.encendido();
         self.modo.store(v, Ordering::Relaxed);
         *self.espera.lock().unwrap() = None;
-        *self.mensaje.lock().unwrap() = if v { "Tocá una perilla, barra o fader en pantalla y después mové el mando del controlador.".into() } else { String::new() };
+        *self.mensaje.lock().unwrap() = if v { tr!("Tocá una perilla, barra o fader en pantalla y después mové el mando del controlador.", "Click a knob, drawbar or fader on screen, then move the control on your controller.").into() } else { String::new() };
     }
 
     /// En modo aprender, el control tocado queda esperando un mando. Devuelve `true` si se tomó el clic.
@@ -130,7 +130,7 @@ impl Aprendiz {
             *self.espera.lock().unwrap() = Some(i);
             self.visto.store(self.ultimo.load(Ordering::Relaxed), Ordering::Relaxed);
             let nombre = unsafe { ptr.name().to_string() };
-            *self.mensaje.lock().unwrap() = format!("Esperando un mando para «{nombre}»: movelo ahora.");
+            *self.mensaje.lock().unwrap() = trf!("Esperando un mando para «{nombre}»: movelo ahora.", "Waiting for a control for «{nombre}»: move it now.");
         }
         true
     }
@@ -161,7 +161,7 @@ impl Aprendiz {
                     self.guardar();
                     *self.espera.lock().unwrap() = None;
                     let nombre = self.ids.get().map(|v| unsafe { v[i].1.name().to_string() }).unwrap_or_default();
-                    *self.mensaje.lock().unwrap() = format!("Listo: el mando CC {cc} controla «{nombre}».");
+                    *self.mensaje.lock().unwrap() = trf!("Listo: el mando CC {cc} controla «{nombre}».", "Done: control CC {cc} drives «{nombre}».");
                 }
             }
         }
@@ -181,7 +181,7 @@ impl Aprendiz {
             c.store(-1, Ordering::Relaxed);
         }
         self.guardar();
-        *self.mensaje.lock().unwrap() = "Se borraron todos los enlaces.".into();
+        *self.mensaje.lock().unwrap() = tr!("Se borraron todos los enlaces.", "All links were cleared.").into();
     }
 
     /// Lista legible de enlaces: «CC 21 → nombre».

@@ -65,11 +65,11 @@ pub enum Motor {
 impl Categoria {
     pub fn nombre(self) -> &'static str {
         match self {
-            Categoria::Organo => "ÓRGANO",
+            Categoria::Organo => tr!("ÓRGANO", "ORGAN"),
             Categoria::Piano => "PIANO",
-            Categoria::Cuerdas => "CUERDAS",
-            Categoria::Orquestal => "ORQUESTAL",
-            Categoria::Voces => "VOCES",
+            Categoria::Cuerdas => tr!("CUERDAS", "STRINGS"),
+            Categoria::Orquestal => tr!("ORQUESTAL", "ORCHESTRAL"),
+            Categoria::Voces => tr!("VOCES", "VOICES"),
         }
     }
 
@@ -189,9 +189,9 @@ pub enum Uso {
 impl Uso {
     pub fn nombre(self) -> &'static str {
         match self {
-            Uso::DominioPublico => "DOMINIO PÚBLICO",
-            Uso::DarCredito => "DAR CRÉDITO",
-            Uso::UsoPersonal => "USO PERSONAL",
+            Uso::DominioPublico => tr!("DOMINIO PÚBLICO", "PUBLIC DOMAIN"),
+            Uso::DarCredito => tr!("DAR CRÉDITO", "GIVE CREDIT"),
+            Uso::UsoPersonal => tr!("USO PERSONAL", "PERSONAL USE"),
         }
     }
 
@@ -424,7 +424,8 @@ pub struct Ficha {
 pub fn clases_de_motor(m: Motor) -> &'static [&'static str] {
     match m {
         Motor::Piano => &["GRAND", "UPRIGHT", "E-PIANO", "CLAV", "OTROS"],
-        Motor::Organ => &["B3", "VOX", "FARFISA", "PIPE", "OTROS"],
+        // El Hammond lo hace mejor el motor propio: las muestras tipo B3 van al final.
+        Motor::Organ => &["FARFISA", "VOX", "PIPE", "OTROS", "B3"],
         Motor::SampleSynth => &["CUERDAS", "ORQUESTA", "VOCES", "OTROS"],
     }
 }
@@ -500,13 +501,13 @@ impl Ficha {
 }
 
 fn credito_de(sonido: &str, creador: &str, licencia: &str, uso: Uso, fuente: &str) -> String {
-    let autor = if creador.is_empty() { "autor sin registrar" } else { creador };
-    let mut t = format!("«{sonido}» — biblioteca de {autor}");
+    let autor = if creador.is_empty() { tr!("autor sin registrar", "unregistered author") } else { creador };
+    let mut t = trf!("«{sonido}» — biblioteca de {autor}", "«{sonido}» — library by {autor}");
     if !licencia.is_empty() {
         t += &format!(" ({licencia})");
     }
     t += &format!(" · {}", uso.nombre());
-    t += ". Biblioteca de terceros: no forma parte de NORDICOe.";
+    t += tr!(". Biblioteca de terceros: no forma parte de NORDICOe.", ". Third-party library: not part of NORDICOe.");
     if !fuente.is_empty() {
         t += &format!(" Fuente: {fuente}");
     }
@@ -560,14 +561,16 @@ fn evaluar(ruta: &Path, banco: &Banco, registro: &Registro) -> Result<Ficha, Rec
     if validos.is_empty() {
         let pendiente = diag.iter().any(|d| matches!(d, Diagnostico::Pendiente | Diagnostico::Ambiguo));
         return Err(if pendiente {
-            Rechazo::Pendiente(format!(
+            Rechazo::Pendiente(trf!(
                 "«{archivo}» quedó pendiente de clasificar: el nombre no dice a qué motor del Nord pertenece (órgano, piano, cuerdas, orquestal o voces). \
-                 Indicalo en nordicoe_bibliotecas.ini con «categoria = organo|piano|cuerdas|orquestal|voces»."
+                 Indicalo en nordicoe_bibliotecas.ini con «categoria = organo|piano|cuerdas|orquestal|voces».", "«{archivo}» is waiting to be classified: its name does not say which Nord engine it belongs to (organ, piano, strings, orchestral or voices). \
+                 Set it in nordicoe_bibliotecas.ini with «categoria = organo|piano|cuerdas|orquestal|voces»."
             ))
         } else {
-            Rechazo::Afuera(format!(
+            Rechazo::Afuera(trf!(
                 "«{archivo}» no se carga: es percusión, efectos, un sintetizador u otra cosa que NORDICOe no maneja \
-                 (maneja los tres motores del Nord: órgano, piano y sample synth de cuerdas, orquestales y voces)."
+                 (maneja los tres motores del Nord: órgano, piano y sample synth de cuerdas, orquestales y voces).", "«{archivo}» is not loaded: it is percussion, effects, a synthesizer or something else NORDICOe does not handle \
+                 (it handles the three Nord engines: organ, piano and sample synth strings, orchestral and voices)."
             ))
         });
     }

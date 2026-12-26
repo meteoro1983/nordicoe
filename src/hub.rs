@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Sonidos para listar: (biblioteca, preset, etiqueta). Compartido: armarlo en cada cuadro trababa las listas.
+pub type Opciones = Arc<Vec<(Arc<Ficha>, usize, String)>>;
+
 /// Máximo de archivos que se miran al escanear.
 const LIMITE_ARCHIVOS: usize = 4000;
 
@@ -67,6 +70,20 @@ pub struct Hub {
     basura: Mutex<Vec<Arc<Banco>>>,
     /// Número de pedido de cada motor: una carga lenta que llega tarde (porque se eligió otra cosa) se descarta.
     pedido: [AtomicU64; RANURAS],
+    /// Listas ya armadas, por (motor, clase); valen mientras el escaneo sea el mismo.
+    listas: Mutex<std::collections::HashMap<(u8, String), (Arc<Escaneo>, Opciones)>>,
+}
+
+/// Nombre de un sonido sin carpeta, versión ni separadores: «Grand__White Grand XL  6.3.npno» = «White Grand XL 6.3.sf2».
+pub fn clave_sonido(ruta: &Path) -> String {
+    let t = ruta.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let mut t = t.rsplit("__").next().unwrap_or_default();
+    if let Some((antes, despues)) = t.rsplit_once('.') {
+        if !despues.is_empty() && despues.chars().all(|c| c.is_ascii_digit()) {
+            t = antes.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches([' ', '_']);
+        }
+    }
+    t.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase()
 }
 
 fn i(m: MotorSel) -> usize {
@@ -123,6 +140,7 @@ impl Hub {
         let dir = carpeta_de_config();
         let _ = std::fs::create_dir_all(dir.join("Bibliotecas"));
         Arc::new(Hub {
+            listas: Default::default(),
             dir,
             escaneo: Mutex::new(Arc::new(Escaneo::default())),
             turno: Mutex::new(()),
@@ -277,7 +295,7 @@ impl Hub {
         if hilo.is_err() {
             let mut e = self.estado[r].lock().unwrap();
             e.cargando = false;
-            e.aviso = "no se pudo iniciar la carga".into();
+            e.aviso = tr!("no se pudo iniciar la carga", "could not start loading").into();
         }
     }
 
@@ -311,9 +329,18 @@ impl Hub {
         if let Some((ruta, preset)) = texto.rsplit_once('|') {
             if let (false, Ok(p)) = (ruta.is_empty(), preset.parse::<usize>()) {
                 self.leer_registro();
-                self.elegir_capa(m, capa, Path::new(ruta), p);
+                self.elegir_capa(m, capa, &self.ubicar(Path::new(ruta)), p);
             }
         }
+    }
+
+    /// Si el archivo guardado ya no está (un SF2 borrado, otra PC), busca la biblioteca del mismo sonido.
+    pub fn ubicar(&self, ruta: &Path) -> PathBuf {
+        if ruta.is_file() {
+            return ruta.to_path_buf();
+        }
+        let clave = clave_sonido(ruta);
+        self.escaneo().fichas.iter().find(|f| clave_sonido(&f.ruta) == clave).map_or_else(|| ruta.to_path_buf(), |f| f.ruta.clone())
     }
 
     // ---- lado del audio
@@ -345,7 +372,7 @@ impl Hub {
     }
 
     /// Sonidos de `m` que se pueden elegir, con su archivo.
-    pub fn opciones(&self, m: MotorSel) -> Vec<(Ficha, usize, String)> {
+    pub fn opciones(&self, m: MotorSel) -> Opciones {
         self.opciones_clase(m, None)
     }
 
@@ -420,11 +447,16 @@ impl Hub {
     }
 
     /// Como `opciones`, pero solo los sonidos de una clase (`None` = todas).
-    pub fn opciones_clase(&self, m: MotorSel, clase: Option<&str>) -> Vec<(Ficha, usize, String)> {
+    pub fn opciones_clase(&self, m: MotorSel, clase: Option<&str>) -> Opciones {
         let esc = self.escaneo();
+        let llave = (i(m) as u8, clase.unwrap_or_default().to_string());
+        if let Some((_, lista)) = self.listas.lock().unwrap().get(&llave).filter(|(e, _)| Arc::ptr_eq(e, &esc)) {
+            return lista.clone();
+        }
         let orden = biblioteca::clases_de_motor(motor_nord(m));
-        let mut v: Vec<(usize, Ficha, usize, String)> = Vec::new();
+        let mut v: Vec<(usize, Arc<Ficha>, usize, String)> = Vec::new();
         for f in esc.fichas.iter() {
+            let comun = Arc::new(f.clone());
             for s in f.sonidos_de(motor_nord(m)) {
                 let c = f.clase_de(s);
                 if clase.is_some_and(|k| c != k) {
@@ -436,12 +468,14 @@ impl Hub {
                     format!("{} · {}", f.archivo.trim_end_matches(".sf2"), s.nombre)
                 };
                 let rango = orden.iter().position(|k| *k == c).unwrap_or(orden.len());
-                v.push((rango, f.clone(), s.preset, etiqueta));
+                v.push((rango, comun.clone(), s.preset, etiqueta));
             }
         }
         // Agrupados por clase en el orden de las categorías del motor (GRAND, UPRIGHT, E-PIANO…); dentro de cada una, como vienen.
         v.sort_by_key(|(r, ..)| *r);
-        v.into_iter().map(|(_, f, p, e)| (f, p, e)).collect()
+        let lista: Opciones = Arc::new(v.into_iter().map(|(_, f, p, e)| (f, p, e)).collect());
+        self.listas.lock().unwrap().insert(llave, (esc.clone(), lista.clone()));
+        lista
     }
 
     /// Clase (GRAND, E-PIANO, CUERDAS…) del sonido `preset` de una biblioteca, según las categorías del motor.
@@ -507,5 +541,43 @@ mod tests {
         assert!(pendientes.is_empty());
         hub.limpiar_basura();
         let _: Option<Banco> = None;
+    }
+}
+
+#[cfg(test)]
+mod pruebas_ubicar {
+    use super::*;
+
+    /// El SF2 que guardaba un preset y el original de Nord son el mismo sonido.
+    #[test]
+    fn el_sf2_borrado_se_casa_con_el_original() {
+        for (viejo, nuevo) in [("sf2/fabrica/Astoria Grand Lrg 6.1.sf2", "npno/Piano__Grand__Astoria Grand Lrg  6.1.npno"), ("x/3-Flutes Legato_SO 4.1.sf2", "nsmp4/Samp Lib__Wind__3-Flutes Legato_SO 4.1.nsmp4")] {
+            assert_eq!(clave_sonido(Path::new(viejo)), clave_sonido(Path::new(nuevo)));
+        }
+        assert_ne!(clave_sonido(Path::new("Bright Piano 1 4.12.sf2")), clave_sonido(Path::new("Bright Piano 2 4.14.sf2")));
+    }
+}
+
+#[cfg(test)]
+mod pruebas_modelos {
+    use super::*;
+
+    /// Contra las bibliotecas reales de esta PC: cada botón de ORGAN MODEL tiene que encontrar su sonido.
+    #[test]
+    #[ignore = "usa las bibliotecas instaladas"]
+    fn los_modelos_de_organo_estan() {
+        let hub = Hub::nuevo();
+        hub.escanear();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        while hub.escaneando() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let ops = hub.opciones(MotorSel::Organ);
+        for archivo in ["Farfisa Compact.sf2", "Vox Continental.sf2", "Principal 8_ST 4.1.sf2", "Cathedral Organ_SR 4.1.sf2"] {
+            let ruta = hub.ubicar(Path::new(archivo));
+            let sonidos: Vec<&str> = ops.iter().filter(|(f, ..)| f.ruta == ruta).flat_map(|(f, p, _)| f.sonidos.iter().filter(move |s| s.preset == *p).map(|s| s.nombre.as_str())).collect();
+            println!("{archivo} -> {} {sonidos:?}", ruta.display());
+            assert!(!sonidos.is_empty(), "falta {archivo}");
+        }
     }
 }

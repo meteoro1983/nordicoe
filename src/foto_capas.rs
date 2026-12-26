@@ -7,12 +7,141 @@ const CARA: Color32 = Color32::from_rgb(29, 29, 31);
 const PANELES: [(f32, f32); 4] = [(190.0, 1028.0), (2305.0, 2518.0), (1436.0, 1651.0), (1661.0, 2295.0)];
 const TITULOS: [(f32, f32); 4] = [(640.0, 200.0), (2410.0, 130.0), (1543.0, 200.0), (1978.0, 220.0)];
 
-fn capa_abierta(ctx: &egui::Context) -> Option<usize> {
-    ctx.data(|d| d.get_temp::<i32>(egui::Id::new(ID_CAPA))).and_then(|v| usize::try_from(v).ok())
+/// Segundas capas abiertas, un bit por panel.
+fn capas_abiertas(ctx: &egui::Context) -> u8 {
+    ctx.data(|d| d.get_temp::<u8>(egui::Id::new(ID_CAPA))).unwrap_or(0)
 }
 
-fn fijar_capa(ctx: &egui::Context, c: Option<usize>) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_CAPA), c.map_or(-1, |c| c as i32)));
+fn alternar_capa(ctx: &egui::Context, c: usize) {
+    let v = capas_abiertas(ctx) ^ (1 << c);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_CAPA), v));
+}
+
+/// Alto de un botón del render por cada unidad de ancho: el contorno entero mide 77 × 38.
+const ALTO_BOTON: f32 = 38.0 / 77.0;
+
+/// Dónde está en el render cada botón, con su contorno completo.
+fn recorte_boton(tipo: Tecla) -> Rect {
+    let centro = match tipo {
+        Tecla::Negra => pos2(1488.5, 546.4),
+        Tecla::Gris => pos2(1488.6, 293.2),
+        Tecla::Crema => pos2(352.4, 190.8),
+    };
+    Rect::from_center_size(centro, vec2(77.0, 38.0))
+}
+
+/// Botón del render entero, escalado parejo (sin estirarlo) y recortado por su contorno redondeado.
+fn boton_entero(ui: &mut egui::Ui, id: &str, x: f32, y: f32, ancho: f32, tipo: Tecla, ayuda: &str) -> egui::Response {
+    let sk = skin::obtener(ui.ctx());
+    let o = recorte_boton(tipo);
+    let (tex, desde) = if o.center().x < 1288.0 { (sk.foto_izq.tex.id(), 0.0) } else { (sk.foto_der.tex.id(), 1288.0) };
+    let uv = Rect::from_min_max(pos2((o.left() - desde) / 1288.0, o.top() / 639.0), pos2((o.right() - desde) / 1288.0, o.bottom() / 639.0));
+    let r = Rect::from_min_max(fp(x, y), fp(x + ancho, y + ancho * ALTO_BOTON));
+    let radio = r.width() * 3.5 / 77.0;
+    ui.painter().add(egui::epaint::RectShape::filled(r, radio, Color32::WHITE).with_texture(tex, uv));
+    let resp = ui.interact(r, egui::Id::new(("capa-entero", id)), Sense::click());
+    if resp.is_pointer_button_down_on() {
+        ui.painter().rect_filled(r.shrink(2.0), radio, Color32::from_black_alpha(80));
+    }
+    resp.ayuda(ayuda)
+}
+
+/// La cara de un botón negro del render, girada para que quede de pie.
+fn tecla_vertical(ui: &egui::Ui, r: Rect, apretada: bool) {
+    let sk = skin::obtener(ui.ctx());
+    let uv = |px: f32, py: f32| pos2((px - 1288.0) / 1288.0, py / 639.0);
+    let o = recorte_boton(Tecla::Negra);
+    let (x0, x1, y0, y1) = (o.left(), o.right(), o.top(), o.bottom());
+    let mut m = egui::Mesh::with_texture(sk.foto_der.tex.id());
+    // abanico de esquinas redondeadas: `u` va de izquierda a derecha y `v` de arriba abajo del botón ya girado
+    let radio = r.width() * 3.5 / 38.0;
+    let mut vertice = |q: egui::Pos2| {
+        let (u, v) = ((q.x - r.left()) / r.width(), (q.y - r.top()) / r.height());
+        m.vertices.push(egui::epaint::Vertex { pos: q, uv: uv(x0 + v * (x1 - x0), y1 - u * (y1 - y0)), color: Color32::WHITE });
+    };
+    vertice(r.center());
+    let i = r.shrink(radio);
+    for (c, desde) in [(i.right_bottom(), 0.0_f32), (i.left_bottom(), 90.0), (i.left_top(), 180.0), (i.right_top(), 270.0)] {
+        for k in 0..=4 {
+            let a = (desde + 22.5 * k as f32).to_radians();
+            vertice(c + vec2(a.cos(), a.sin()) * radio);
+        }
+    }
+    for k in 0..20 {
+        m.indices.extend_from_slice(&[0, 1 + k, 1 + (k + 1) % 20]);
+    }
+    ui.painter().add(egui::Shape::mesh(m));
+    if apretada {
+        ui.painter().rect_filled(r.shrink(2.0), 4.0, Color32::from_black_alpha(80));
+    }
+}
+
+/// Un USER (0–8) de un panel: clic carga; mantener apretado lo deja titilando y STORE lo pisa.
+/// Mientras titila, en la serigrafía del costado (`texto_x`, a la izquierda del botón) se puede escribir el nombre.
+fn boton_user(ui: &mut egui::Ui, codigo: i32, r: Rect, texto_x: f32, ayuda: &str) -> bool {
+    let ctx = ui.ctx().clone();
+    let id_grab = egui::Id::new(ID_USER_GRABANDO);
+    let grabando: i32 = ctx.data(|d| d.get_temp(id_grab)).unwrap_or(-1);
+    let grabar = grabando == codigo;
+    let ahora = ui.input(|i| i.time);
+    let n = codigo % 10 + 1;
+    let tipo = if codigo < 10 { Tecla::Crema } else { Tecla::Negra };
+    let resp = boton_entero(ui, &format!("user{codigo}"), r.left(), r.top(), r.width(), tipo, ayuda);
+    let escrito = egui::Id::new((ID_NOMBRE_USER, codigo));
+    if grabar {
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        let mut nombre = ctx.data(|d| d.get_temp::<String>(escrito)).unwrap_or_else(|| nombre_user(codigo).unwrap_or_default());
+        let campo = Rect::from_min_max(fp(texto_x - 2.0, r.center().y - 10.0), fp(r.left() - 3.0, r.center().y + 10.0));
+        ui.painter().rect_filled(campo, 3.0, Color32::from_rgb(10, 12, 20));
+        let te = egui::TextEdit::singleline(&mut nombre)
+            .id(egui::Id::new(("capa-nombre-user", codigo)))
+            .hint_text(format!("USER {n}"))
+            .char_limit(LARGO_NOMBRE_USER)
+            .font(skin::f_titulo(14.0 * foto_k()))
+            .text_color(DISPLAY_INK)
+            .frame(false)
+            .margin(egui::Margin::same(1));
+        let t = ui.put(campo, te);
+        // el cursor queda en la caja apenas empieza a titilar
+        let enfocado = egui::Id::new("capa-nombre-enfocado");
+        if ctx.data(|d| d.get_temp::<i32>(enfocado)) != Some(codigo) && !ui.input(|i| i.pointer.primary_down()) {
+            t.request_focus();
+            ctx.data_mut(|d| d.insert_temp(enfocado, codigo));
+        }
+        ctx.data_mut(|d| d.insert_temp(escrito, nombre));
+    } else {
+        let texto = nombre_user(codigo).unwrap_or_else(|| format!("USER {n}"));
+        ui.painter().text(fp(texto_x, r.center().y), Align2::LEFT_CENTER, texto, skin::f_titulo(14.0 * foto_k()), Color32::from_rgb(232, 232, 228));
+    }
+    let hid = egui::Id::new(("capa-hold", codigo));
+    let ini: Option<f64> = ctx.data(|d| d.get_temp(hid));
+    let mut cargar = false;
+    if resp.is_pointer_button_down_on() {
+        ctx.request_repaint();
+        match ini {
+            None => ctx.data_mut(|d| d.insert_temp(hid, ahora)),
+            Some(t0) if ahora - t0 >= USER_RETENCION_S && !grabar => ctx.data_mut(|d| {
+                d.insert_temp(id_grab, codigo);
+                d.remove_temp::<String>(escrito);
+                d.remove_temp::<i32>(egui::Id::new("capa-nombre-enfocado"));
+                // marca: este apretón es el que puso a grabar
+                d.insert_temp(egui::Id::new("capa-recien"), codigo);
+            }),
+            _ => {}
+        }
+    } else if let Some(t0) = ini {
+        ctx.data_mut(|d| d.remove::<f64>(hid));
+        let recien = egui::Id::new("capa-recien");
+        if ctx.data(|d| d.get_temp::<i32>(recien)) == Some(codigo) {
+            ctx.data_mut(|d| d.remove_temp::<i32>(recien));
+        } else if grabar {
+            // otro clic en el mismo botón: cancela
+            ctx.data_mut(|d| d.insert_temp(id_grab, -1_i32));
+        } else {
+            cargar = ahora - t0 < USER_RETENCION_S;
+        }
+    }
+    cargar
 }
 
 /// Copia el trozo `origen` del render en `destino` (el render está partido en dos texturas).
@@ -60,7 +189,7 @@ fn perilla(ui: &mut egui::Ui, setter: &ParamSetter, param: &FloatParam, x: f32, 
         }
     }
     learn_anillo(ui, param, c, r + 4.0);
-    let _ = resp.on_hover_text(format!("{}: {}", param.name(), param));
+    let _ = resp.ayuda(format!("{}: {}", param.name(), param));
     // tapa de la perilla ATTACK del render (marca arriba), girada al valor
     let (sen, cos) = (-135.0 + 270.0 * param.unmodulated_normalized_value()).to_radians().sin_cos();
     let sk = skin::obtener(ui.ctx());
@@ -86,117 +215,130 @@ enum Tecla {
     Crema,
 }
 
-/// Botón del render copiado, con su LED y su nombre debajo.
+/// Botón negro entero (sin estirar) con su serigrafía arriba y, si corresponde, su LED.
 #[allow(clippy::too_many_arguments)]
-fn tecla(ui: &mut egui::Ui, id: &str, x: f32, y: f32, ancho: f32, tipo: Tecla, nombre: &str, luz: Option<bool>, ayuda: &str) -> egui::Response {
-    let sk = skin::obtener(ui.ctx());
-    let centro = match tipo {
-        Tecla::Negra => pos2(1488.0, 546.0),
-        Tecla::Gris => pos2(1488.0, 293.0),
-        Tecla::Crema => pos2(352.0, 189.0),
-    };
-    pieza(ui.painter(), &sk, Rect::from_center_size(centro, vec2(72.0, 38.0)), Rect::from_min_max(fp(x - ancho / 2.0, y - 19.0), fp(x + ancho / 2.0, y + 19.0)));
+fn negro_con_nombre(ui: &mut egui::Ui, id: &str, cx: f32, y: f32, nombre: &str, luz: Option<bool>, ayuda: &str) -> bool {
     if let Some(on) = luz {
-        led_foto(ui, x - ancho / 2.0 + 8.0, y - 30.0, on, 0);
+        led_foto(ui, cx - 34.0, y - 12.0, on, 0);
     }
-    letra(ui, x + if luz.is_some() { 8.0 } else { 0.0 }, y - 30.0, nombre, 15.0);
-    let r = Rect::from_min_max(fp(x - ancho / 2.0, y - 19.0), fp(x + ancho / 2.0, y + 19.0));
-    let resp = ui.interact(r, egui::Id::new(("capa-tecla", id)), Sense::click());
-    if resp.is_pointer_button_down_on() {
-        ui.painter().rect_filled(r.shrink(2.0), 4.0, Color32::from_black_alpha(80));
-    }
-    resp.on_hover_text(ayuda)
+    letra(ui, cx + if luz.is_some() { 6.0 } else { 0.0 }, y - 12.0, nombre, 14.0);
+    boton_entero(ui, id, cx - 36.0, y, 72.0, Tecla::Negra, ayuda).clicked()
 }
 
-/// Los tres botones USER de un panel con sus tres páginas: clic carga, mantener apretado graba (y STORE).
-fn usuarios_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>, k: PanelUser, cx: f32) {
+/// Segunda capa de Piano: el mismo armado que Sample, con seis perillas y EDIT.
+fn capa_piano(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>, cx: f32) {
     let ctx = ui.ctx().clone();
-    let id_grab = egui::Id::new(ID_USER_GRABANDO);
-    let g: i32 = ctx.data(|d| d.get_temp(id_grab)).unwrap_or(-1);
-    let base = k.base();
-    let grabando = if (base..base + 3).contains(&g) { g - base } else { -1 };
-    let ahora = ui.input(|i| i.time);
-    let titila = (ahora * 3.0) as i64 % 2 == 0;
-    if grabando >= 0 {
-        ctx.request_repaint_after(std::time::Duration::from_millis(120));
+    let perillas: [(&FloatParam, &str); 6] = [(&p.pn_sustain, "DECAY"), (&p.pn_string_res, "STR RES"), (&p.pn_bright, "BRIGHT"), (&p.pn_touch, "TOUCH"), (&p.ep_trem_depth, "TREM"), (&p.ep_trem_rate, "RATE")];
+    for (i, (param, n)) in perillas.into_iter().enumerate() {
+        perilla(ui, setter, param, cx + 70.0 * ((i % 3) as f32 - 1.0), 174.0 + 112.0 * (i / 3) as f32, 19.0, n);
     }
-    let slots = slots_panel(k).lock().unwrap().clone();
+    if negro_con_nombre(ui, "editar-piano", cx, 403.0, "EDIT", None, tr!("Editor de sonido en la pantalla grande.", "Sound editor on the big screen.")) {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), 5_i32));
+    }
+    columna_user(ui, setter, p, hub, PanelUser::Piano, cx, 450.0);
+}
+
+/// Segunda capa de Sample: perillas, cuatro botones, los USER apilados de a tres y dos teclas para la página.
+fn capa_sample(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>, cx: f32) {
+    let ctx = ui.ctx().clone();
+    let perillas = [(&p.st_ensemble, "ENSEMBLE"), (&p.st_bright, "BRIGHT"), (&p.sy_reso, "RESO"), (&p.sy_cutoff, "CUTOFF")];
+    for (i, (param, n)) in perillas.into_iter().enumerate() {
+        perilla(ui, setter, param, cx + if i % 2 == 0 { -50.0 } else { 50.0 }, 158.0 + 98.0 * (i / 2) as f32, 19.0, n);
+    }
+
+    let v = p.ss_dyn.value();
+    let dynamics = if v == 0 { "DYN OFF".to_string() } else { format!("DYN {v}") };
+    if negro_con_nombre(ui, "dyn", cx - 45.0, 346.0, &dynamics, Some(v > 0), tr!("Respuesta a la fuerza de la biblioteca (OFF, 1, 2, 3).", "Response of the library to playing strength (OFF, 1, 2, 3).")) {
+        set_int(setter, &p.ss_dyn, (v + 1) % 4);
+    }
+    if negro_con_nombre(ui, "fvel", cx + 45.0, 346.0, "FILTER", Some(p.ss_fvel.value()), tr!("La fuerza también abre el brillo de la biblioteca.", "Playing strength also opens the library's brightness.")) {
+        set_bool(setter, &p.ss_fvel, !p.ss_fvel.value());
+    }
+    if negro_con_nombre(ui, "skip", cx - 45.0, 403.0, "SIN ATAQ", Some(p.ss_skip.value()), tr!("SIN ATAQUE: arranca el sample pasado el ataque (solo Nord Samples).", "NO ATTACK: starts the sample past its attack (Nord Samples only).")) {
+        set_bool(setter, &p.ss_skip, !p.ss_skip.value());
+    }
+    if negro_con_nombre(ui, "editar", cx + 45.0, 403.0, "EDIT", None, tr!("Editor de sonido en la pantalla grande.", "Sound editor on the big screen.")) {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), 4_i32));
+    }
+
+    columna_user(ui, setter, p, hub, PanelUser::Sample, cx, 450.0);
+}
+
+/// Tres USER apilados (serigrafía y LED al costado) y abajo la página: 1–3, 4–6 o 7–9.
+fn columna_user(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>, k: PanelUser, cx: f32, y0: f32) {
+    let ctx = ui.ctx().clone();
+    let g: i32 = ctx.data(|d| d.get_temp(egui::Id::new(ID_USER_GRABANDO))).unwrap_or(-1);
+    let titila = (ui.input(|i| i.time) * 3.0) as i64 % 2 == 0;
     let pag = pagina_user(&ctx);
-    for i in 0..3usize {
-        let lleno = slots[pag * 3 + i].is_some();
-        let coincide = slots[pag * 3 + i].as_ref().is_some_and(|s| panel_coincide(p, k, s));
-        let luz = if grabando == i as i32 { titila } else { coincide };
-        let ayuda = if lleno { "Clic: carga tu sonido guardado. Mantené apretado para grabar encima y apretá STORE." } else { "Vacío. Mantené apretado para grabar lo que suena y apretá STORE." };
-        let r = tecla(ui, &format!("user{base}-{i}"), cx + 70.0 * (i as f32 - 1.0), 478.0, 56.0, Tecla::Crema, &format!("U{}", pag * 3 + i + 1), Some(luz), ayuda);
-        let hid = egui::Id::new(("capa-hold", base + i as i32));
-        let ini: Option<f64> = ctx.data(|d| d.get_temp(hid));
-        if r.is_pointer_button_down_on() {
-            ctx.request_repaint();
-            match ini {
-                None => ctx.data_mut(|d| d.insert_temp(hid, ahora)),
-                Some(t0) if ahora - t0 >= USER_RETENCION_S => ctx.data_mut(|d| d.insert_temp(id_grab, base + i as i32)),
-                _ => {}
-            }
-        } else if let Some(t0) = ini {
-            ctx.data_mut(|d| d.remove::<f64>(hid));
-            if ahora - t0 < USER_RETENCION_S && lleno {
-                panel_cargar(setter, p, hub, k, pag * 3 + i);
-            }
+    let slots = slots_panel(k).lock().unwrap().clone();
+    for fila in 0..3usize {
+        let i = pag * 3 + fila;
+        let codigo = k.base() + i as i32;
+        let y = y0 + 36.0 * fila as f32;
+        let r = Rect::from_min_size(pos2(cx + 12.0, y), vec2(72.0, 72.0 * ALTO_BOTON));
+        let coincide = slots[i].as_ref().is_some_and(|s| panel_coincide(p, k, s));
+        let medio = y + 36.0 * ALTO_BOTON;
+        if g == codigo {
+            led_foto(ui, cx - 80.0, medio, titila, 0);
+        } else {
+            led_foto(ui, cx - 80.0, medio, coincide && elegido(&ctx, k.base() / 10) == codigo, 3);
+        }
+        let ayuda = if slots[i].is_some() { tr!("Clic: carga tu sonido. Mantené apretado y después STORE para pisarlo.", "Click: loads your sound. Hold it down and then STORE to overwrite it.") } else { tr!("Vacío. Mantené apretado y después STORE para guardar lo que suena.", "Empty. Hold it down and then STORE to save what is playing.") };
+        if boton_user(ui, codigo, r, cx - 66.0, ayuda) && slots[i].is_some() {
+            elegir(&ctx, codigo);
+            panel_cargar(setter, p, hub, k, i);
         }
     }
-    if tecla(ui, &format!("pag{base}"), cx, 535.0, 70.0, Tecla::Negra, &format!("PAGE {}/3", pag + 1), None, "Cambia de página de sonidos USER").clicked() {
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_USER_PAG), ((pag + 1) % 3) as i32));
+
+    let y = y0 + 114.0;
+    for (dx, paso) in [(-11.5_f32, 2_usize), (11.5, 1)] {
+        let x = cx + 48.0 + dx;
+        let r = Rect::from_min_max(fp(x - 11.5, y), fp(x + 11.5, y + 23.0 / ALTO_BOTON));
+        let ayuda = if paso == 1 { tr!("Página siguiente de USER (1–3, 4–6, 7–9).", "Next USER page (1–3, 4–6, 7–9).") } else { tr!("Página anterior de USER (1–3, 4–6, 7–9).", "Previous USER page (1–3, 4–6, 7–9).") };
+        let resp = ui.interact(r, egui::Id::new(("pag-user", k.base(), paso)), Sense::click()).ayuda(ayuda);
+        tecla_vertical(ui, r, resp.is_pointer_button_down_on());
+        let d = if paso == 1 { 1.0 } else { -1.0 };
+        let (fx, fy) = (x + 19.0 * d, y + 23.3);
+        let tri = vec![fp(fx + 4.5 * d, fy), fp(fx - 3.5 * d, fy - 5.0), fp(fx - 3.5 * d, fy + 5.0)];
+        ui.painter().add(egui::Shape::convex_polygon(tri, Color32::WHITE, Stroke::NONE));
+        if resp.clicked() {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_USER_PAG), ((pag + paso) % 3) as i32));
+        }
     }
+    letra(ui, cx - 45.0, y + 23.0, &format!("PAGE {}/3", pag + 1), 14.0);
 }
 
-/// Las segundas capas. Va después de `vista_foto`: lo de abajo queda oscuro y sin responder.
+/// Las segundas capas. Van después de `vista_foto`: cada una tapa solo su panel y el resto sigue en uso.
 fn capas_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, keys: &Keys, hub: &Arc<hub::Hub>) {
     let ctx = ui.ctx().clone();
-    let abierta = capa_abierta(&ctx);
-    // los títulos abren (y cierran) la capa de su panel
+    let abiertas = capas_abiertas(&ctx);
+    // el título abre la capa de su panel; la cabecera la cierra
     for (i, (x, w)) in TITULOS.into_iter().enumerate() {
-        if abierta.is_none() && zona_foto(ui, &format!("titulo{i}"), x, 111.0, w, 24.0, "Clic: segunda capa de este panel").clicked() {
-            fijar_capa(&ctx, Some(i));
+        if abiertas & (1 << i) == 0 && zona_foto(ui, &format!("titulo{i}"), x, 111.0, w, 24.0, tr!("Clic: segunda capa de este panel", "Click: second layer of this panel")).clicked() {
+            alternar_capa(&ctx, i);
         }
     }
-    let Some(c) = abierta else { return };
+    for c in 0..4 {
+        if abiertas & (1 << c) != 0 {
+            capa_panel(ui, setter, p, hub, c);
+        }
+    }
+    let _ = keys;
+}
+
+fn capa_panel(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: &Arc<hub::Hub>, c: usize) {
+    let ctx = ui.ctx().clone();
     let (x0, x1) = PANELES[c];
-    // oscurecer y bloquear el resto; en EFFECTS la pantalla chica queda viva para elegir sonidos de las capas
-    let lcd = Rect::from_min_max(pos2(1113.0, 232.0), pos2(1394.0, 375.0));
-    let mut huecos = vec![Rect::from_min_max(pos2(x0, 99.0), pos2(x1, 613.0))];
-    if c == 3 {
-        huecos.push(lcd);
-    }
-    huecos.sort_by(|a, b| a.left().total_cmp(&b.left()));
-    let mut oscuros = vec![];
-    let mut x = 40.0;
-    for h in &huecos {
-        oscuros.push(Rect::from_min_max(pos2(x, 95.0), pos2(h.left(), 618.0)));
-        oscuros.push(Rect::from_min_max(pos2(h.left(), 95.0), pos2(h.right(), h.top())));
-        oscuros.push(Rect::from_min_max(pos2(h.left(), h.bottom()), pos2(h.right(), 618.0)));
-        x = h.right();
-    }
-    oscuros.push(Rect::from_min_max(pos2(x, 95.0), pos2(2536.0, 618.0)));
-    for (i, r) in oscuros.into_iter().enumerate() {
-        if r.width() < 1.0 || r.height() < 1.0 {
-            continue;
-        }
-        let v = Rect::from_min_max(fp(r.left(), r.top()), fp(r.right(), r.bottom()));
-        ui.painter().rect_filled(v, 0.0, Color32::from_black_alpha(185));
-        if ui.interact(v, egui::Id::new(("capa-fondo", i)), Sense::click_and_drag()).clicked() {
-            fijar_capa(&ctx, None);
-        }
-    }
     // cara del panel con su cabecera
     let cara = Rect::from_min_max(fp(x0, 99.0), fp(x1, 613.0));
     ui.painter().rect_filled(cara, 6.0, CARA);
-    ui.interact(cara, egui::Id::new("capa-cara"), Sense::click_and_drag());
+    ui.interact(cara, egui::Id::new(("capa-cara", c)), Sense::click_and_drag());
     let cabeza = Rect::from_min_max(fp(x0, 99.0), fp(x1, 124.0));
     ui.painter().rect_filled(cabeza, egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, Color32::from_rgb(226, 226, 222));
     let nombre = ["ORGAN · 2", "PIANO · 2", "SAMPLE · 2", "MIXER · 2"][c];
     ui.painter().text(cabeza.center(), Align2::CENTER_CENTER, nombre, skin::f_marca(19.0 * foto_k()), TINTA_OSCURA);
-    if ui.interact(cabeza, egui::Id::new("capa-volver"), Sense::click()).on_hover_text("Clic en el título para volver").clicked() {
-        fijar_capa(&ctx, None);
+    if ui.interact(cabeza, egui::Id::new(("capa-volver", c)), Sense::click()).ayuda(tr!("Clic en el título para volver", "Click the title to go back")).clicked() {
+        alternar_capa(&ctx, c);
     }
     let cx = (x0 + x1) / 2.0;
     match c {
@@ -209,79 +351,83 @@ fn capas_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, keys:
             {
                 perilla(ui, setter, param, x, y, 27.0, n);
             }
-            letra(ui, 610.0, 292.0, "REGISTRACIONES  ·  USER: clic carga, mantener apretado graba, STORE confirma", 17.0);
             let bars = [&p.db16, &p.db5_3, &p.db8, &p.db4, &p.db2_2_3, &p.db2, &p.db1_3_5, &p.db1_1_3, &p.db1];
             let actual = barras_actuales(p);
             let usuario = *user_regs().lock().unwrap();
-            let id_grab = egui::Id::new(ID_USER_GRABANDO);
-            let grabando: i32 = ctx.data(|d| d.get_temp(id_grab)).unwrap_or(-1);
-            let ahora = ui.input(|i| i.time);
-            for (i, (nombre, base)) in ORGAN_PRESETS.iter().enumerate() {
-                let (col, fila) = if i < 9 { (i % 5, i / 5) } else { (i - 9, 2) };
-                let (x, y) = (270.0 + 170.0 * col as f32, 350.0 + 80.0 * fila as f32);
-                let slot = i.checked_sub(9);
-                let val = slot.map_or(*base, |k| usuario[pagina_user(&ctx) * 3 + k]);
-                let grabar = slot.is_some_and(|k| grabando == k as i32);
-                let luz = if grabar { (ahora * 3.0) as i64 % 2 == 0 } else { actual == val };
-                let r = tecla(ui, &format!("reg{i}"), x, y, 110.0, if slot.is_some() { Tecla::Crema } else { Tecla::Gris }, &nombre.to_uppercase(), Some(luz), "Carga esta registración de drawbars");
-                let hid = egui::Id::new(("capa-reg", i));
-                let ini: Option<f64> = ctx.data(|d| d.get_temp(hid));
-                if r.is_pointer_button_down_on() {
-                    ctx.request_repaint();
-                    match ini {
-                        None => ctx.data_mut(|d| d.insert_temp(hid, ahora)),
-                        Some(t0) if ahora - t0 >= USER_RETENCION_S => {
-                            if let Some(k) = slot {
-                                ctx.data_mut(|d| d.insert_temp(id_grab, k as i32));
-                            }
-                        }
-                        _ => {}
+            let titila = (ui.input(|i| i.time) * 3.0) as i64 % 2 == 0;
+            let grabando: i32 = ctx.data(|d| d.get_temp(egui::Id::new(ID_USER_GRABANDO))).unwrap_or(-1);
+            let partido = opcion_split::habilitado() && p.kb_split.value() != SplitChoice::Off;
+            let abajo = p.organ_lower.value();
+            let puesto = organo_puesto(&ctx, actual, &usuario);
+            // Dos tiras de clásicas, pegadas: con split la de arriba es UPPER y la de abajo LOWER.
+            for (i, (nombre, val)) in ORGAN_PRESETS.iter().take(9).enumerate() {
+                let x = 214.0 + 88.0 * i as f32;
+                let nombre = nombre.to_uppercase();
+                led_foto(ui, x + 44.0, 270.0, puesto == Some(100 + i as i32), 0);
+                letra(ui, x + 44.0, 290.0, &nombre, 14.0);
+                let arriba = if i % 2 == 0 { Tecla::Crema } else { Tecla::Negra };
+                let ayuda = match (i, partido) {
+                    (0, _) => tr!("CANCEL: cierra todas las barras (las deja en 0).", "CANCEL: closes all drawbars (sets them to 0).").to_string(),
+                    (_, true) => trf!("{nombre} (UPPER): clic para cargarla en las barras, para la mano derecha.", "{nombre} (UPPER): click to load it on the drawbars, for the right hand."),
+                    (_, false) => trf!("{nombre}: clic para cargar esta registración en las barras.", "{nombre}: click to load this registration on the drawbars."),
+                };
+                if boton_entero(ui, &format!("reg{i}"), x, 300.0, 88.0, arriba, &ayuda).clicked() {
+                    for (param, v) in bars.iter().zip(*val) {
+                        set_f(setter, param, v);
                     }
-                } else if let Some(t0) = ini {
-                    ctx.data_mut(|d| d.remove::<f64>(hid));
-                    if ahora - t0 < USER_RETENCION_S {
-                        for (param, v) in bars.iter().zip(val) {
+                    aplicar_extras(setter, p, i);
+                    elegir(&ctx, 100 + i as i32);
+                }
+            }
+            for (i, (nombre, val)) in LOWER_PRESETS.iter().enumerate() {
+                let x = 214.0 + 88.0 * i as f32;
+                let tipo = if i % 2 == 0 { Tecla::Gris } else { Tecla::Crema };
+                let ayuda = if partido {
+                    trf!("{nombre} (LOWER): clic para que suene en la mano izquierda; otro clic la saca.", "{nombre} (LOWER): click to play it on the left hand; click again to remove it.")
+                } else {
+                    trf!("{nombre}: clic para cargarla en las barras. Con KBD SPLIT, esta tira elige la mano izquierda.", "{nombre}: click to load it on the drawbars. With KBD SPLIT, this strip chooses the left hand.")
+                };
+                if boton_entero(ui, &format!("lower{i}"), x, 345.0, 88.0, tipo, &ayuda).clicked() {
+                    if partido {
+                        set_int(setter, &p.organ_lower, if abajo == i as i32 + 1 { 0 } else { i as i32 + 1 });
+                    } else {
+                        for (param, v) in bars.iter().zip(*val) {
                             set_f(setter, param, v);
                         }
-                        aplicar_extras(setter, p, i);
+                        elegir(&ctx, 109 + i as i32);
+                    }
+                }
+                letra(ui, x + 44.0, 401.0, nombre, 14.0);
+                led_foto(ui, x + 44.0, 419.0, if partido { abajo == i as i32 + 1 } else { puesto == Some(109 + i as i32) }, 0);
+            }
+            // USER 1–9: tres columnas de tres (bancos 1, 2 y 3), con la serigrafía al costado
+            for (i, val) in usuario.iter().enumerate() {
+                let x = 316.0 + 216.0 * (i / 3) as f32;
+                let y = 437.0 + 39.0 * (i % 3) as f32;
+                let codigo = i as i32;
+                let r = Rect::from_min_size(pos2(x + 85.0, y), vec2(72.0, 72.0 * ALTO_BOTON));
+                let cargar = boton_user(ui, codigo, r, x + 18.0, tr!("Clic: carga tu registración. Mantené apretado y después STORE para pisarla.", "Click: loads your registration. Hold it down and then STORE to overwrite it."));
+                if grabando == codigo {
+                    led_foto(ui, x + 6.0, r.center().y, titila, 0);
+                } else {
+                    led_foto(ui, x + 6.0, r.center().y, puesto == Some(codigo), 3);
+                }
+                if cargar {
+                    elegir(&ctx, codigo);
+                    for (param, v) in bars.iter().zip(*val) {
+                        set_f(setter, param, v);
                     }
                 }
             }
-            if tecla(ui, "rackfx", 900.0, 510.0, 110.0, Tecla::Negra, "RACK FX", None, "Rack de efectos del órgano para bibliotecas (LIBRARY)").clicked() {
+            letra(ui, 954.0, 462.0, "RACK FX", 14.0);
+            if boton_entero(ui, "rackfx", 918.0, 476.0, 72.0, Tecla::Negra, tr!("Rack de efectos del órgano para bibliotecas (LIBRARY)", "Organ effects rack for libraries (LIBRARY)")).clicked() {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), 6_i32));
             }
         }
-        1 | 2 => {
-            let piano = c == 1;
-            let perillas: Vec<(&FloatParam, &str)> = if piano {
-                vec![(&p.pn_sustain, "DECAY"), (&p.pn_string_res, "STR RES"), (&p.pn_bright, "BRIGHT"), (&p.pn_touch, "TOUCH"), (&p.ep_trem_depth, "TREM"), (&p.ep_trem_rate, "RATE")]
-            } else {
-                vec![(&p.st_ensemble, "ENSEMBLE"), (&p.st_bright, "BRIGHT"), (&p.sy_reso, "RESO"), (&p.sy_cutoff, "CUTOFF")]
-            };
-            for (i, (param, n)) in perillas.into_iter().enumerate() {
-                perilla(ui, setter, param, cx + if i % 2 == 0 { -50.0 } else { 50.0 }, 170.0 + 92.0 * (i / 2) as f32, 22.0, n);
-            }
-            if !piano {
-                let v = p.ss_dyn.value();
-                let dynamics = if v == 0 { "DYN OFF".to_string() } else { format!("DYN {v}") };
-                if tecla(ui, "dyn", cx - 50.0, 400.0, 70.0, Tecla::Gris, &dynamics, Some(v > 0), "Respuesta a la fuerza de la biblioteca").clicked() {
-                    set_int(setter, &p.ss_dyn, (v + 1) % 4);
-                }
-                if tecla(ui, "fvel", cx + 50.0, 400.0, 70.0, Tecla::Gris, "FILTER", Some(p.ss_fvel.value()), "La fuerza también abre el brillo de la biblioteca").clicked() {
-                    set_bool(setter, &p.ss_fvel, !p.ss_fvel.value());
-                }
-            }
-            if !piano && tecla(ui, "skip", cx, 535.0, 90.0, Tecla::Gris, "SIN ATAQUE", Some(p.ss_skip.value()), "Arranca el sample pasado el ataque (solo Nord Samples)").clicked() {
-                set_bool(setter, &p.ss_skip, !p.ss_skip.value());
-            }
-            usuarios_foto(ui, setter, p, hub, if piano { PanelUser::Piano } else { PanelUser::Sample }, cx);
-            if tecla(ui, "editar", cx, 590.0, 70.0, Tecla::Negra, "EDIT", None, "Editor de sonido en la pantalla grande").clicked() {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::new(ID_FOCO), if piano { 5_i32 } else { 4 }));
-            }
-        }
+        2 => capa_sample(ui, setter, p, hub, cx),
+        1 => capa_piano(ui, setter, p, hub, cx),
         _ => mixer_foto(ui, setter, p, hub),
     }
-    let _ = keys;
 }
 
 /// Nuestro mixer: capas A/B/C de Piano y Sample, niveles generales y ajustes finos de efectos.
@@ -291,7 +437,7 @@ fn mixer_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: 
     let arrastre = egui::DragAndDrop::payload::<SonidoArrastrado>(&ctx);
     for (fila, m) in [(0, Piano), (1, Sample)] {
         let y = 190.0 + 148.0 * fila as f32;
-        letra(ui, 1838.0, y - 48.0, if fila == 0 { "PIANO · CAPAS" } else { "SAMPLE · CAPAS" }, 17.0);
+        letra(ui, 1838.0, y - 48.0, if fila == 0 { tr!("PIANO · CAPAS", "PIANO · LAYERS") } else { tr!("SAMPLE · CAPAS", "SAMPLE · LAYERS") }, 17.0);
         let sel = capa_activa(&ctx, m);
         for capa in 0..3usize {
             let x = 1730.0 + 108.0 * capa as f32;
@@ -303,14 +449,14 @@ fn mixer_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: 
             } else if capa == 0 {
                 nombre_motor(p, m).to_string()
             } else {
-                "VACÍA".to_string()
+                tr!("VACÍA", "EMPTY").to_string()
             };
             perilla(ui, setter, nivel_de_capa(p, m, capa), x, y, 27.0, ["A", "B", "C"][capa]);
             led_foto(ui, x - 38.0, y - 36.0, sel == capa, 0);
             let zona = Rect::from_center_size(fp(x, y + 71.0), vec2(104.0, 20.0) * foto_k());
             ui.painter().rect_filled(zona, 3.0, Color32::from_rgb(10, 12, 20));
             ui.painter().with_clip_rect(zona).text(zona.center(), Align2::CENTER_CENTER, nombre, skin::f_px(8.0), DISPLAY_INK);
-            let r = ui.interact(zona, egui::Id::new(("capa-nombre", fila, capa)), Sense::click()).on_hover_text("Clic: elige esta capa y muestra su lista en la pantalla chica. Clic derecho en B o C: la vacía. También podés arrastrar un sonido de la lista hasta la perilla.");
+            let r = ui.interact(zona, egui::Id::new(("capa-nombre", fila, capa)), Sense::click()).ayuda(tr!("Clic: elige esta capa y muestra su lista en la pantalla chica. Clic derecho en B o C: la vacía. También podés arrastrar un sonido de la lista hasta la perilla.", "Click: selects this layer and shows its list on the small screen. Right click on B or C: empties it. You can also drag a sound from the list onto the knob."));
             if r.clicked() {
                 fijar_capa_sel(&ctx, capa);
                 fijar_foco(&ctx, Some(m));
@@ -344,11 +490,11 @@ fn mixer_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: 
             _ => {}
         }
     }
-    letra(ui, 2150.0, 142.0, "NIVELES", 17.0);
+    letra(ui, 2150.0, 142.0, tr!("NIVELES", "LEVELS"), 17.0);
     for (param, x, y, n) in [(&p.organ_level, 2095.0, 200.0, "ORGAN"), (&p.gain, 2205.0, 200.0, "MASTER"), (&p.auto_gain, 2150.0, 338.0, "AUTO GAIN")] {
         perilla(ui, setter, param, x, y, 27.0, n);
     }
-    letra(ui, 1978.0, 447.0, "AJUSTE FINO DE EFECTOS", 17.0);
+    letra(ui, 1978.0, 447.0, tr!("AJUSTE FINO DE EFECTOS", "EFFECTS FINE TUNING"), 17.0);
     for (i, (param, n)) in [(&p.delay_time, "DLY TIME"), (&p.delay_feedback, "FEEDBACK"), (&p.rev_size, "REV SIZE"), (&p.drv_tone, "AMP TONE"), (&p.drv_level, "AMP LEVEL")].into_iter().enumerate() {
         perilla(ui, setter, param, 1730.0 + 124.0 * i as f32, 510.0, 27.0, n);
     }
@@ -359,58 +505,60 @@ fn mixer_foto(ui: &mut egui::Ui, setter: &ParamSetter, p: &NordicoeParams, hub: 
 /// (nombre, x, y, ancho, alto en el render, explicación)
 type Ficha = (&'static str, f32, f32, f32, f32, &'static str);
 
-const GUIA: [(&str, Rect, &[Ficha]); 5] = [
-    ("ORGAN", Rect { min: pos2(190.0, 99.0), max: pos2(1028.0, 613.0) }, &[
-        ("DRAWBARS", 660.0, 420.0, 730.0, 330.0, "Arrastrá cada tirador hacia abajo para sumar ese armónico (0 a 8). Se ven los números hasta donde está abierto."),
-        ("LEVEL · ON", 297.0, 180.0, 210.0, 120.0, "LEVEL es el volumen del órgano. ON/OFF lo enciende y los LED LO / UP eligen la zona del teclado."),
-        ("OCTAVE", 238.0, 350.0, 80.0, 160.0, "OCTAVE UP / DOWN corre el órgano de a una octava. SUSTPED hace que el pedal sostenga."),
-        ("PRESET", 238.0, 565.0, 100.0, 95.0, "PRESET recorre las registraciones (clic derecho vuelve). COPY TO PRESET elige USER 1–3 y STORE la guarda."),
-        ("VIBRATO", 620.0, 195.0, 220.0, 100.0, "La palanca recorre V1 a C3, o tocá cada flecha. El botón crema enciende."),
-        ("PERCUSSION", 890.0, 190.0, 250.0, 100.0, "SOFT, FAST y THIRD dan el carácter del golpe. El botón crema enciende."),
-        ("SEGUNDA CAPA", 640.0, 111.0, 200.0, 26.0, "Clic en el título ORGAN: DRIVE, TONE, CLICK, LEAK, ajustes del Leslie y todas las registraciones."),
+fn guia() -> [(&'static str, Rect, Vec<Ficha>); 5] {
+    [
+    ("ORGAN", Rect { min: pos2(190.0, 99.0), max: pos2(1028.0, 613.0) }, vec![
+        ("DRAWBARS", 660.0, 420.0, 730.0, 330.0, tr!("Arrastrá cada tirador hacia abajo para sumar ese armónico (0 a 8). Se ven los números hasta donde está abierto.", "Drag each drawbar down to add that harmonic (0 to 8). Numbers show how far it is pulled.")),
+        ("LEVEL · ON", 297.0, 180.0, 210.0, 120.0, tr!("LEVEL es el volumen del órgano. ON/OFF lo enciende y los LED LO / UP eligen la zona del teclado.", "LEVEL is the organ volume. ON/OFF turns it on and the LO / UP LEDs choose the keyboard zone.")),
+        ("OCTAVE", 238.0, 350.0, 80.0, 160.0, tr!("OCTAVE UP / DOWN corre el órgano de a una octava. SUSTPED hace que el pedal sostenga.", "OCTAVE UP / DOWN moves the organ one octave. SUSTPED makes the pedal sustain.")),
+        ("PRESET", 238.0, 565.0, 100.0, 95.0, tr!("Las flechas recorren las registraciones. DRAWBARS PRESET elige USER 1–9 y STORE lo guarda.", "The arrows go through the registrations. DRAWBARS PRESET chooses USER 1–9 and STORE saves it.")),
+        ("VIBRATO", 620.0, 195.0, 220.0, 100.0, tr!("La palanca recorre V1 a C3, o tocá cada flecha. El botón crema enciende.", "The lever goes from V1 to C3, or click each arrow. The cream button turns it on.")),
+        ("PERCUSSION", 890.0, 190.0, 250.0, 100.0, tr!("SOFT, FAST y THIRD dan el carácter del golpe. El botón crema enciende.", "SOFT, FAST and THIRD set the character of the attack. The cream button turns it on.")),
+        (tr!("SEGUNDA CAPA", "SECOND LAYER"), 640.0, 111.0, 200.0, 26.0, tr!("Clic en el título ORGAN: DRIVE, TONE, CLICK, LEAK, ajustes del Leslie, dos tiras de registraciones (con split: UPPER y LOWER) y USER 1–9.", "Click the ORGAN title: DRIVE, TONE, CLICK, LEAK, Leslie settings, two strips of registrations (with split: UPPER and LOWER) and USER 1–9.")),
     ]),
-    ("PIANO", Rect { min: pos2(2305.0, 99.0), max: pos2(2518.0, 613.0) }, &[
-        ("LEVEL · ON", 2410.0, 180.0, 200.0, 110.0, "LEVEL es el volumen. ZONE SELECT recorre LO, UP y apagado."),
-        ("OCTAVE", 2358.0, 350.0, 80.0, 160.0, "Octava y pedal de sustain. El rótulo PIANO INFO abre el editor del sonido."),
-        ("BRILLO", 2462.0, 322.0, 90.0, 70.0, "BRT, MID y SOFT cambian el brillo."),
-        ("TIPO", 2466.0, 380.0, 80.0, 40.0, "Recorre E. Piano, Clav, Vertical y Grand. Clic derecho: Rhodes / Wurlitzer."),
-        ("SOFT REL · RES", 2470.0, 428.0, 90.0, 45.0, "Release largo y resonancia de cuerdas."),
-        ("KBD TOUCH", 2358.0, 515.0, 90.0, 90.0, "Tres niveles de respuesta a la fuerza."),
-        ("PIANO SELECT", 2466.0, 550.0, 90.0, 110.0, "Girar la perilla pasa de sonido y el clic pasa de banco. LIST abre la lista; clic derecho en LIST vuelve al piano propio."),
-        ("SEGUNDA CAPA", 2410.0, 111.0, 130.0, 26.0, "Clic en el título PIANO: DECAY, STR RES, TREM, RATE y los nueve sonidos USER."),
+    ("PIANO", Rect { min: pos2(2305.0, 99.0), max: pos2(2518.0, 613.0) }, vec![
+        ("LEVEL · ON", 2410.0, 180.0, 200.0, 110.0, tr!("LEVEL es el volumen. ZONE SELECT recorre LO, UP y apagado.", "LEVEL is the volume. ZONE SELECT goes through LO, UP and off.")),
+        ("OCTAVE", 2358.0, 350.0, 80.0, 160.0, tr!("Octava y pedal de sustain. El rótulo PIANO INFO abre el editor del sonido.", "Octave and sustain pedal. The PIANO INFO label opens the sound editor.")),
+        (tr!("BRILLO", "BRIGHTNESS"), 2462.0, 322.0, 90.0, 70.0, tr!("BRT, MID y SOFT cambian el brillo.", "BRT, MID and SOFT change the brightness.")),
+        (tr!("TIPO", "TYPE"), 2466.0, 380.0, 80.0, 40.0, tr!("Recorre E. Piano, Clav, Vertical y Grand. Clic derecho: Rhodes / Wurlitzer.", "Goes through E. Piano, Clav, Upright and Grand. Right click: Rhodes / Wurlitzer.")),
+        ("SOFT REL · RES", 2470.0, 428.0, 90.0, 45.0, tr!("Release largo y resonancia de cuerdas.", "Long release and string resonance.")),
+        ("KBD TOUCH", 2358.0, 515.0, 90.0, 90.0, tr!("Tres niveles de respuesta a la fuerza.", "Three levels of touch response.")),
+        ("PIANO SELECT", 2466.0, 550.0, 90.0, 110.0, tr!("Girar la perilla pasa de sonido y el clic pasa de banco. LIST abre la lista; clic derecho en LIST vuelve al piano propio.", "Turning the knob changes sound and clicking changes bank. LIST opens the list; right click on LIST returns to the built-in piano.")),
+        (tr!("SEGUNDA CAPA", "SECOND LAYER"), 2410.0, 111.0, 130.0, 26.0, tr!("Clic en el título PIANO: DECAY, STR RES, TREM, RATE y USER 1–9 (mantener y STORE guarda).", "Click the PIANO title: DECAY, STR RES, TREM, RATE and USER 1–9 (hold and STORE saves).")),
     ]),
-    ("SAMPLE", Rect { min: pos2(1436.0, 99.0), max: pos2(1651.0, 613.0) }, &[
-        ("LEVEL · ON", 1543.0, 180.0, 200.0, 110.0, "Volumen, encendido y zona LO / UP del sample / synth."),
-        ("OCTAVE", 1488.0, 350.0, 80.0, 160.0, "Octava y pedal de sustain. SAMP INFO abre el editor."),
-        ("ATTACK", 1596.0, 300.0, 100.0, 100.0, "Cuánto tarda en aparecer el sonido."),
-        ("RELEASE", 1596.0, 422.0, 100.0, 100.0, "Cuánto queda sonando al soltar."),
-        ("SAMPLE SELECT", 1595.0, 550.0, 90.0, 110.0, "Girar la perilla pasa de sonido y el clic pasa de banco. LIST abre la lista; clic derecho en LIST vuelve al sonido propio."),
-        ("FILTER", 1488.0, 560.0, 90.0, 70.0, "Abre el editor de sonido."),
-        ("SEGUNDA CAPA", 1543.0, 111.0, 200.0, 26.0, "Clic en el título: ENSEMBLE, BRIGHT, RESO, CUTOFF, DYN y los sonidos USER."),
+    ("SAMPLE", Rect { min: pos2(1436.0, 99.0), max: pos2(1651.0, 613.0) }, vec![
+        ("LEVEL · ON", 1543.0, 180.0, 200.0, 110.0, tr!("Volumen, encendido y zona LO / UP del sample / synth.", "Volume, on/off and LO / UP zone of the sample / synth.")),
+        ("OCTAVE", 1488.0, 350.0, 80.0, 160.0, tr!("Octava y pedal de sustain. SAMP INFO abre el editor.", "Octave and sustain pedal. SAMP INFO opens the editor.")),
+        ("ATTACK", 1596.0, 300.0, 100.0, 100.0, tr!("Cuánto tarda en aparecer el sonido.", "How long the sound takes to appear.")),
+        ("RELEASE", 1596.0, 422.0, 100.0, 100.0, tr!("Cuánto queda sonando al soltar.", "How long it keeps sounding after release.")),
+        ("SAMPLE SELECT", 1595.0, 550.0, 90.0, 110.0, tr!("Girar la perilla pasa de sonido y el clic pasa de banco. LIST abre la lista; clic derecho en LIST vuelve al sonido propio.", "Turning the knob changes sound and clicking changes bank. LIST opens the list; right click on LIST returns to the built-in sound.")),
+        ("FILTER", 1488.0, 560.0, 90.0, 70.0, tr!("Abre el editor de sonido.", "Opens the sound editor.")),
+        (tr!("SEGUNDA CAPA", "SECOND LAYER"), 1543.0, 111.0, 200.0, 26.0, tr!("Clic en el título: ENSEMBLE, BRIGHT, RESO, CUTOFF, DYN y USER 1–9 (mantener y STORE guarda).", "Click the title: ENSEMBLE, BRIGHT, RESO, CUTOFF, DYN and USER 1–9 (hold and STORE saves).")),
     ]),
-    ("EFFECTS", Rect { min: pos2(1661.0, 99.0), max: pos2(2295.0, 613.0) }, &[
-        ("EQUALIZER", 1915.0, 185.0, 500.0, 110.0, "BASS y TREBLE ecualizan. FREQ es el tono del ampli y GAIN el auto gain."),
-        ("EFFECT 1", 1722.0, 430.0, 120.0, 350.0, "Autopan, trémolo, wah o ring. O / P / S eligen sobre qué suena."),
-        ("EFFECT 2", 1850.0, 430.0, 120.0, 350.0, "Flanger, faser, coro o vibe. DEEP lo hace más profundo."),
-        ("SPKR / COMP", 1978.0, 430.0, 120.0, 350.0, "Ampli TWIN, JC o SMALL, Leslie (ROTARY) y compresor (COMP)."),
-        ("DELAY", 2107.0, 430.0, 122.0, 350.0, "Eco: mezcla, FEEDBACK de 3 niveles, TAP para el tempo y PING PONG."),
-        ("REVERB", 2236.0, 430.0, 120.0, 350.0, "HALL, STAGE o ROOM, BRIGHT y PANIC."),
-        ("MIXER", 1978.0, 111.0, 220.0, 26.0, "Clic en el título EFFECTS: nuestro mixer con capas A/B/C de piano y sample."),
+    ("EFFECTS", Rect { min: pos2(1661.0, 99.0), max: pos2(2295.0, 613.0) }, vec![
+        ("EQUALIZER", 1915.0, 185.0, 500.0, 110.0, tr!("BASS y TREBLE ecualizan. FREQ es el tono del ampli y GAIN el auto gain.", "BASS and TREBLE equalize. FREQ is the amp tone and GAIN the auto gain.")),
+        ("EFFECT 1", 1722.0, 430.0, 120.0, 350.0, tr!("Autopan, trémolo, wah o ring. O / P / S eligen sobre qué suena.", "Autopan, tremolo, wah or ring. O / P / S choose what it acts on.")),
+        ("EFFECT 2", 1850.0, 430.0, 120.0, 350.0, tr!("Flanger, faser, coro o vibe. DEEP lo hace más profundo.", "Flanger, phaser, chorus or vibe. DEEP makes it deeper.")),
+        ("SPKR / COMP", 1978.0, 430.0, 120.0, 350.0, tr!("Ampli TWIN, JC o SMALL, Leslie (ROTARY) y compresor (COMP).", "TWIN, JC or SMALL amp, Leslie (ROTARY) and compressor (COMP).")),
+        ("DELAY", 2107.0, 430.0, 122.0, 350.0, tr!("Eco: mezcla, FEEDBACK de 3 niveles, TAP para el tempo y PING PONG.", "Echo: mix, 3-level FEEDBACK, TAP for the tempo and PING PONG.")),
+        ("REVERB", 2236.0, 430.0, 120.0, 350.0, tr!("HALL, STAGE o ROOM, BRIGHT y PANIC.", "HALL, STAGE or ROOM, BRIGHT and PANIC.")),
+        ("MIXER", 1978.0, 111.0, 220.0, 26.0, tr!("Clic en el título EFFECTS: nuestro mixer con capas A/B/C de piano y sample.", "Click the EFFECTS title: our mixer with A/B/C layers for piano and sample.")),
     ]),
-    ("PROGRAM", Rect { min: pos2(1095.0, 99.0), max: pos2(1431.0, 613.0) }, &[
-        ("STORE", 1146.0, 170.0, 90.0, 90.0, "Guarda lo que suena como preset. Otra vez STORE para confirmar."),
-        ("KBD SPLIT", 1252.0, 170.0, 90.0, 90.0, "Parte el teclado en LO y UP."),
-        ("LIST/VALUE", 1356.0, 165.0, 90.0, 90.0, "Recorre la lista del módulo encendido (el último que tocaste): girar pasa de sonido, clic salta de banco. Clic derecho: VELOCITY, la sensibilidad a la fuerza de las teclas."),
-        ("PANTALLA", 1253.0, 310.0, 290.0, 150.0, "Muestra el programa y los sonidos. Doble clic abre las librerías y bancos; AJUSTES y GUÍA están al costado."),
-        ("PROGRAMAS", 1253.0, 455.0, 320.0, 70.0, "Cuatro programas. Clic derecho: SYSTEM ajustes, SOUND editor, PROG INIT, ORGANIZE presets."),
-        ("LOAD", 1135.0, 564.0, 80.0, 45.0, "LIVE MODE abre tus presets."),
-        ("PAGE · SHIFT", 1320.0, 566.0, 200.0, 80.0, "PAGE cambia la página de USER. SHIFT abre los ajustes."),
+    ("PROGRAM", Rect { min: pos2(1095.0, 99.0), max: pos2(1431.0, 613.0) }, vec![
+        ("STORE", 1146.0, 170.0, 90.0, 90.0, tr!("Guarda lo que suena como preset. Otra vez STORE para confirmar.", "Saves what is playing as a preset. STORE again to confirm.")),
+        ("KBD SPLIT", 1252.0, 170.0, 90.0, 90.0, tr!("Parte el teclado en LO y UP.", "Splits the keyboard into LO and UP.")),
+        ("LIST/VALUE", 1356.0, 165.0, 90.0, 90.0, tr!("Recorre la lista del módulo encendido (el último que tocaste): girar pasa de sonido, clic salta de banco. Clic derecho: VELOCITY, la sensibilidad a la fuerza de las teclas.", "Goes through the list of the module that is on (the last one you touched): turning changes sound, click jumps bank. Right click: VELOCITY, how sensitive the keys are to strength.")),
+        (tr!("PANTALLA", "SCREEN"), 1253.0, 310.0, 290.0, 150.0, tr!("Muestra el programa y los sonidos. Doble clic abre las librerías y bancos; AJUSTES y GUÍA están al costado.", "Shows the program and the sounds. Double click opens libraries and banks; SETTINGS and GUIDE are on the side.")),
+        (tr!("PROGRAMAS", "PROGRAMS"), 1253.0, 455.0, 320.0, 70.0, tr!("Programas de fábrica de a cuatro; PAGE cambia de grupo. Clic derecho: ajustes, editor, INIT, presets.", "Factory programs four at a time; PAGE changes group. Right click: settings, editor, INIT, presets.")),
+        ("LOAD", 1135.0, 564.0, 80.0, 45.0, tr!("LIVE MODE abre tus presets.", "LIVE MODE opens your presets.")),
+        ("PAGE · SHIFT", 1320.0, 566.0, 200.0, 80.0, tr!("Clic derecho en PAGE cambia la página de USER. SHIFT abre los ajustes.", "Right click on PAGE changes the USER page. SHIFT opens the settings.")),
     ]),
-];
+    ]
+}
 
 /// La guía: dibujo del panel, lista de controles y la caja de texto que explica el señalado.
 fn guia_foto(ui: &mut egui::Ui, ctx: &egui::Context, p: &NordicoeParams, pag: usize, area: Rect) {
-    let (_, origen, fichas) = GUIA[pag.min(GUIA.len() - 1)];
+    let (_, origen, fichas) = guia().into_iter().nth(pag.min(4)).unwrap();
     let sk = skin::obtener(ctx);
     let esc = (area.height() / origen.height()).min(area.width() * 0.56 / origen.width());
     let dibujo = Rect::from_min_size(area.min, origen.size() * esc);

@@ -155,6 +155,8 @@ sprites!(
     foto_tira_marron,
     foto_taco,
     foto_fichas,
+    rack_izq,
+    rack_der,
     sombra_tecla,
     sombra_cuello,
     chapa_render,
@@ -501,6 +503,42 @@ pub fn chapa(ctx: &Context) -> TextureHandle {
     }
     let img = decodificar(include_bytes!("../assets/gui/chapa_cuerpo.png"));
     let t = ctx.load_texture("chapa_roja", img, TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::LINEAR });
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
+}
+
+/// El logo achicado al ancho exacto en píxeles de pantalla (promedio por área): a 1:1 sale tan nítido como el resto.
+pub fn logo_exacto(ctx: &Context, ancho: usize) -> TextureHandle {
+    let ancho = ancho.clamp(16, 880);
+    let id = egui::Id::new(("logo-exacto", ancho));
+    if let Some(t) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        return t;
+    }
+    let origen = decodificar(include_bytes!("../assets/gui/logo_880.png"));
+    let [ow, oh] = origen.size;
+    let alto = (ancho * oh + ow / 2) / ow;
+    let (paso_x, paso_y) = (ow as f32 / ancho as f32, oh as f32 / alto as f32);
+    let mut pixels = Vec::with_capacity(ancho * alto);
+    for y in 0..alto {
+        let (y0, y1) = (y as f32 * paso_y, (y + 1) as f32 * paso_y);
+        for x in 0..ancho {
+            let (x0, x1) = (x as f32 * paso_x, (x + 1) as f32 * paso_x);
+            let (mut suma, mut area) = ([0.0f32; 4], 0.0f32);
+            for sy in y0 as usize..(y1.ceil() as usize).min(oh) {
+                let fy = (y1.min(sy as f32 + 1.0) - y0.max(sy as f32)).max(0.0);
+                for sx in x0 as usize..(x1.ceil() as usize).min(ow) {
+                    let f = fy * (x1.min(sx as f32 + 1.0) - x0.max(sx as f32)).max(0.0);
+                    for (s, v) in suma.iter_mut().zip(origen.pixels[sy * ow + sx].to_array()) {
+                        *s += f32::from(v) * f;
+                    }
+                    area += f;
+                }
+            }
+            let [r, g, b, a] = suma.map(|v| (v / area.max(1e-6)).round() as u8);
+            pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    let t = ctx.load_texture("logo_exacto", ColorImage { size: [ancho, alto], pixels }, TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, t.clone()));
     t
 }
