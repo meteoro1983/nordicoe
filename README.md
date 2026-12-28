@@ -3,7 +3,7 @@
 # NORDICOe — ficha técnica
 
 **Instrumento eléctrico de escenario en capas: órgano, piano y sample/sinte.** Plugin CLAP y VST3 para Windows, escrito en Rust.
-Creado por Matías (Meteoro) · 2026 · versión 0.1.0
+Creado por Gustavo Silva (Meteoro) · 2026 · versión 1.0.0
 
 ## Qué propone
 
